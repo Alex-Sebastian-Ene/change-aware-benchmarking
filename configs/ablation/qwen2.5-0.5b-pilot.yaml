@@ -1,0 +1,21 @@
+# Test batch on Qwen2.5-0.5B: checks the steps end to end on a model the evaluation pipeline
+# already runs, and maps a wide dose curve on the targeting questions before choosing the
+# 1.5B doses. Used in memory by pilot.py; write variants from it only for the end-to-end test.
+name: qwen2.5-0.5b
+base:
+  repo: Qwen/Qwen2.5-0.5B
+  sha: 2630d3d2321bc1f1878f702166d1b2af019a7310  # the leaderboard's run, as in Joe's configs/models.csv
+groups:
+  - unit: neuron
+    selection: targeted
+    target: health
+    contrast: true
+    doses: [0.005, 0.01, 0.02, 0.05, 0.1]
+  - unit: neuron
+    selection: random
+    doses: [0.005, 0.01, 0.02, 0.05, 0.1]
+    seeds: [0]
+  - unit: head
+    selection: random
+    doses: [0.02, 0.05, 0.1, 0.2]
+    seeds: [0]
