@@ -1,0 +1,26 @@
+# Health fine-tune of SmolLM2-1.7B, a Llama-type model from another family: the same data,
+# settings and checkpoints as qwen2.5-1.5b-health-medmcqa. About 27 GB of float32 weights,
+# gradients and AdamW state, so it needs an A100; 2048 tokens per pass should still fit 40 GB.
+name: smollm2-1.7b-health-medmcqa
+base:
+  repo: HuggingFaceTB/SmolLM2-1.7B  # Apache-2.0
+  sha: 4fa12cab4f5f53670b05125fb9d2873af587d231  # the model sha the leaderboard recorded
+data:
+  adapter: medmcqa
+  repo: openlifescienceai/medmcqa  # Apache-2.0; Indian medical entrance exam questions
+  sha: 91c6572c454088bf71b679ad90aa8dffcd0d5868
+  subject: health  # the MMLU-Pro category the run aims at
+  drop_subjects: [Dental]  # MMLU-Pro has no dental questions
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-5
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: false
+checkpoints: [50, 150, 500, 1500, end]
