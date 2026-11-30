@@ -186,6 +186,87 @@ The step-0 model is the base model, which is evaluated once for both studies. Wh
 ingesting, `parent_repo` and `step` from `lineage.csv` fill the matrix's `parent_model` and
 `checkpoint_step`.
 
+## Our own evaluation
+
+Until the pinned harness can load local checkpoints, `evaluate.py` scores the checkpoints,
+their base models and the ablation copies directly (`src/cabench/evaluation.py`). Its numbers
+are diagnostic. The official matrix still comes from the pinned harness, and the two can be
+compared question by question once it runs.
+
+| Set | Questions | What it shows | Worked examples |
+|---|---|---|---|
+| MMLU-Pro | 12,032 in 14 subjects; health split into its 8 source topics | gains in health, losses elsewhere | the pinned task's 5 |
+| MMLU | 14,042 in 57 subjects | the same on a second benchmark, the one behind the 98 public pairs | 5 per subject (dev) |
+| MedMCQA validation | 4,183 in 21 specialties; Dental was left out of training | new questions from the training exams | 5 (train) |
+| MedQA (USMLE, 4 options) | 1,273 | medicine from another exam | 5 (dev) |
+| PubMedQA (labelled) | 1,000, yes/no/maybe | reading research abstracts | none |
+| GSM8K | 1,314 (the first 5 are the examples) | the maths run's own skill | 5 |
+
+Each set is pinned to a dataset revision in `SETS`. Two formats:
+- **Exam:** lettered options and "Answer:"; the answer is the most likely letter (lm-eval's
+  `acc`). MMLU-Pro's prompt is the pinned task's, word for word.
+- **Training:** the fine-tunes' own text, "The correct answer is <option>.", without examples,
+  on the medical questions only (MMLU-Pro health, MMLU's 9 medical subjects, MedMCQA, MedQA,
+  PubMedQA). The answer is the option with the highest log-likelihood per character. It shows
+  whether a model learned the medicine but can't yet show it through letters.
+
+The five worked examples are about 80% of every MMLU-Pro prompt (738 of 933 tokens for Qwen),
+so `PrefixReuse` runs them once per model and then only each question's own tokens.
+`--check-reuse` compares that with a full pass.
+
+**Copies.** `contamination.py` runs the training data's copy check against every set. On
+30 Nov 2026, 278 of MedMCQA's 4,183 validation questions repeat a training question (271 with
+the same stem and options), as do 2 MMLU questions. MedQA, PubMedQA and MMLU-Pro had none. From
+MetaMathQA, 1 GSM8K and 4 MMLU questions. `eval_report.py` leaves these out for every model.
+
+```bash
+python scripts/finetune/contamination.py --data $S/data/medmcqa \
+  --sets medmcqa,medqa,pubmedqa,mmlu,mmlu_pro --out /scratch/$USER/evals/contamination
+sbatch -p ecsstudents_l4 -A ecsstudents --gres=gpu:1 -c 2 --mem=<...> --time=<...> -J evals \
+  --export=ALL,ABL_PYTHON=$HOME/venvs/ablation-venv/bin/python \
+  scripts/slurm/ablation.sbatch finetune/evaluate --out /scratch/$USER/evals \
+  --base configs/finetune/qwen2.5-1.5b-health-medmcqa.yaml \
+  --lineage $S/runs/qwen2.5-1.5b-health-medmcqa/lineage.csv
+python scripts/finetune/eval_report.py --evals /scratch/$USER/evals \
+  --out /scratch/$USER/evals/report
+```
+
+A stopped job can be resubmitted: finished files are skipped.
+
+`eval_report.py --json --leaderboard <csv>` also writes the tables as JSON for the results
+page, and `eval_figures.py --report <that folder> --out results/figures/finetune` draws eight
+static figures from them (PNG and PDF, each with a title, what it plots and a caption with
+the findings): medicine against the exam format over training, MMLU-Pro and MMLU by subject,
+MedMCQA by specialty, exam against training format, the maths run, the ablation doses and the
+scoring checks. A run that isn't scored yet says so in its panel.
+
+**Same GPU type, same questions.** bf16 rounding decides near-tied answers. On the 0.5B and
+1.5B bases, scoring 500 MMLU-Pro questions with and without reusing the worked examples'
+computation gave different answers to 11% and 6% of them, while the accuracy matched the
+leaderboard within 0.2 points. Different GPU types round differently too, and so does a
+question whose neighbour in the run changed (PrefixReuse keeps what it shares with the one
+before). So every model is scored on the same rows, in the same order, on L4s
+(`eval_jobs.sh`'s default partitions), and each result's .json records its GPU. The ablation
+copies are scored on all of MMLU-Pro (`--sets mmlu_pro --formats exam`), like their base, and
+`eval_report.py` leaves out the 1,807 questions that picked their units.
+
+**Many GPUs at once.** The `ecsstudents` account caps us at 2 GPUs, but under account
+`student` only each partition's own limit applies: `l4` (2 GPUs) and `scavenger_l4` (3) have
+L4s, and `a100` (2), `scavenger_4a100` (4) and `scavenger_rtxpro6000` (2) other GPU types,
+which round differently. Scavenger jobs are cancelled when the owners need the GPU.
+`eval_jobs.sh` submits one job per model to whichever L4 partition starts it first, records
+it in `/scratch/$USER/evals/jobs.tsv`, and `eval_jobs.sh resubmit` sends again every job that
+was cancelled, timed out or failed; it carries on from its finished files:
+
+```bash
+scripts/finetune/eval_jobs.sh submit ev-7b-s50 01:20:00 --out /scratch/$USER/evals \
+  --lineage $S/runs/qwen2.5-7b-health-medmcqa/lineage.csv \
+  --only qwen2.5-7b-health-medmcqa-step50 \
+  --sets mmlu_pro,medmcqa,medqa,pubmedqa,mmlu --formats exam,training
+scripts/finetune/eval_jobs.sh status
+scripts/finetune/eval_jobs.sh resubmit
+```
+
 ## Checks
 
 `tests/test_finetune.py` runs on a tiny random Qwen2 model and a character-level tokenizer:
@@ -199,6 +280,15 @@ ingesting, `parent_repo` and `step` from `lineage.csv` fill the matrix's `parent
 - splitting the layers across devices, with or without gradient checkpointing, leaves the
   loss and every gradient unchanged. This runs on the CPU, where both "devices" are the
   same, so the moves between real GPUs are first tested by the 7B timing run.
+
+`tests/test_evaluation.py`, on the same tiny model:
+- the question texts follow lm-eval's mmlu, medmcqa and medqa prompts;
+- the training format tokenises exactly as the training text did;
+- reusing the worked examples' computation gives the same logits as a full pass, including
+  when a question shares all but its last token, or nothing, with the one before;
+- each option's log-likelihood equals a separate pass, and the answer is the most likely
+  option (per character in the training format);
+- GSM8K answers are read after "####", else "The answer is", else the last number.
 
 On Qwen2.5-0.5B (CPU, 48 examples, 6 steps) the scripts ran end to end:
 - validation loss fell from 3.28 to 2.87;
