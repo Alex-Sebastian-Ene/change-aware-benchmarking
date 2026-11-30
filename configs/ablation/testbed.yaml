@@ -1,0 +1,75 @@
+# Ablation test bed for change detection (cabench.testbed; scripts/ablation/README.md).
+# 200 ladders of four nested stages: 600 variants of Qwen2.5-1.5B and 200 of Qwen2.5-7B, each
+# scored on every held-out MMLU-Pro question and every MMLU question.
+#
+# Doses aim at four stages from about -0.5 to -15 points on MMLU-Pro, from the pilots
+# (testbed_pilot.yaml on 1,500 questions, testbed_pilot_targeted.yaml on all of them) and
+# the earlier ablation study. Change from the base model in points, MMLU-Pro:
+# - 1.5B random neurons 1/2/5/10%: -1.8/-2.7/-5.7/-9.0 (earlier study, full set); the pilot's
+#   seed drew layer 27 neuron 3927 in its first 0.25% and lost 4.3 points at once;
+# - 1.5B random heads 1/2/5/10/15/20%: -2.3/-1.6/-2.8/-8.1/-15.9/-17.3;
+# - 1.5B bands, 1/2/4/8% of all neurons: early -0.7/-2.9/-4.4/-7.1, middle -1.1/+1.0/-2.0/
+#   -5.4, late -0.5/-1.3/-2.3/-2.7 (a band holds a third of the neurons, so 33% is all of it);
+# - 1.5B noise 0.05/0.1/0.2/0.3: -0.7/-2.7/-12.6/-17.4;
+# - 7B random neurons 1/2/5/10/20%: -1.5/-1.5/-4.0/-6.4/-12.4;
+# - 7B random heads 1/2/5/10/20%: -0.6/-1.7/-3.0/-6.5/-14.9;
+# - 7B bands, 1/2/4/8%: early -1.4/-0.7/-2.0/-5.5, late +0.6/-0.1/-1.1/-2.7;
+# - 7B noise 0.02/0.05/0.1/0.2/0.3: -0.9/-2.4/-5.0/-11.1/-24.1.
+# Targeted ladders rank neurons by activity on the subject's questions (score_activity.py),
+# minus the largest (activity-margin) or the mean (activity) over the other subjects: the
+# attribution rules hurt other subjects as much as the target or more
+# (testbed_pilot_targeted.yaml). 1.5B, 0.1/0.3/1/3% of neurons (testbed_pilot_activity.yaml):
+# activity-margin, health -0.4/-0.9/-2.6/-13.1 against -1.5 on the others at 3%, law down to
+# -3.0 against -1.0, maths -5.1 against -3.2; activity, health -15.1 against -8.9.
+# Seeds: random neurons from 100, heads from 200, bands from 300, noise from 400.
+bases:
+  qwen2.5-1.5b:
+    repo: Qwen/Qwen2.5-1.5B
+    sha: e5dfabbcffd9b0c7b31d89b82c5a6b72e663f32c
+    scores: /scratch/ase1g23/ablation/scores/qwen2.5-1.5b/scores.parquet
+    activity: /scratch/ase1g23/ablation/scores/qwen2.5-1.5b/activity.parquet
+  qwen2.5-7b:
+    repo: Qwen/Qwen2.5-7B
+    sha: 57597c00770845ceba45271ba1b24c94bbcc7baf
+    scores: /scratch/ase1g23/ablation/scores/qwen2.5-7b/scores.parquet
+    activity: /scratch/ase1g23/ablation/scores/qwen2.5-7b/activity.parquet
+families:
+  # Qwen2.5-1.5B: 150 ladders, 600 variants.
+  - {base: qwen2.5-1.5b, kind: random_neuron, seeds: {start: 100, count: 40},
+     doses: [0.005, 0.02, 0.06, 0.15]}
+  - {base: qwen2.5-1.5b, kind: random_head, seeds: {start: 200, count: 30},
+     doses: [0.01, 0.04, 0.08, 0.14]}
+  - {base: qwen2.5-1.5b, kind: targeted_neuron, targets: all, layers: [all, first],
+     select: activity-margin, doses: [0.005, 0.015, 0.03, 0.06]}
+  - {base: qwen2.5-1.5b, kind: targeted_neuron, targets: all, select: activity,
+     doses: [0.003, 0.01, 0.02, 0.04]}
+  - {base: qwen2.5-1.5b, kind: band_neuron, layers: [early, middle, late],
+     seeds: {start: 300, count: 8}, doses: [0.01, 0.04, 0.1, 0.2]}
+  - {base: qwen2.5-1.5b, kind: noise, seeds: {start: 400, count: 14},
+     doses: [0.05, 0.1, 0.14, 0.2]}
+  # Qwen2.5-7B: 50 ladders, 200 variants.
+  - {base: qwen2.5-7b, kind: random_neuron, seeds: {start: 100, count: 12},
+     doses: [0.01, 0.04, 0.1, 0.22]}
+  - {base: qwen2.5-7b, kind: random_head, seeds: {start: 200, count: 10},
+     doses: [0.01, 0.04, 0.1, 0.2]}
+  - {base: qwen2.5-7b, kind: targeted_neuron, targets: all, select: activity-margin,
+     doses: [0.005, 0.015, 0.03, 0.06]}
+  - {base: qwen2.5-7b, kind: band_neuron, layers: [early, middle, late],
+     seeds: {start: 300, count: 2}, doses: [0.01, 0.04, 0.1, 0.2]}
+  - {base: qwen2.5-7b, kind: noise, seeds: {start: 400, count: 8},
+     doses: [0.03, 0.08, 0.15, 0.24]}
+# testbed_jobs.py: ladders per Slurm job and each job's request (1 CPU, L4), about 1.3 x what
+# the smoke runs measured. Per variant: 1.5B 170 s on MMLU-Pro + 137 s on MMLU; 7B about 655 +
+# 526 s, plus 44 s to build a noise stage. Peak memory: 1.5B 3.8 GiB (4.2 with a noise
+# ladder's copy of the weights), 7B 5.0 GiB while loading (about 14 with a noise ladder).
+# The 7B jobs come first: they are the longest.
+jobs:
+  qwen2.5-7b: {ladders_per_job: 2, time: "04:00:00", mem: 7G,
+               mem_by_kind: {noise: 19G, targeted_neuron: 9G}}
+  qwen2.5-1.5b: {ladders_per_job: 8, time: "03:45:00", mem: 5G,
+                 mem_by_kind: {noise: 6G, targeted_neuron: 6G}}
+# Where jobs may run, in proportion to the L4s each lets one user hold at once (scavenger
+# jobs can be cancelled; eval_jobs.sh resubmit sends them again).
+accounts:
+  - {account: student, partitions: "l4,scavenger_l4", gpus: 5}
+  - {account: ecsstudents, partitions: ecsstudents_l4, gpus: 2}
