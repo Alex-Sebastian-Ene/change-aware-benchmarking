@@ -166,9 +166,16 @@ def overlapping(items: pd.DataFrame, test: pd.DataFrame, n: int = 13, share: flo
       that question's options.
     Shared options alone are not enough. MMLU-Pro gives each question ten options, so stock
     lists (vitamins, brain lobes, bacteria) recur across unrelated questions.
+    Each item names one test question: the best match, and among equal matches the smallest
+    question_id (as text), so the result doesn't depend on the run's hash order. An item that
+    copies several test questions therefore names only one of them; to find every test
+    question that copies an item, pass the test questions as the items.
     """
     def key(text) -> str:
         return " ".join(words(text))
+
+    def best_first(hits: Counter) -> list:
+        return sorted(hits.items(), key=lambda qc: (-qc[1], str(qc[0])))
 
     grams, options, stems = defaultdict(set), defaultdict(set), {}
     for qid, question, opts in zip(test.question_id, test.question, test.options, strict=True):
@@ -186,13 +193,13 @@ def overlapping(items: pd.DataFrame, test: pd.DataFrame, n: int = 13, share: flo
         item_grams = {" ".join(w[k:k + n]) for k in range(len(w) - n + 1)}
         hits = Counter(q for g in item_grams for q in grams.get(g, ()))
         if hits:
-            qid, count = hits.most_common(1)[0]
+            qid, count = best_first(hits)[0]
             if count / len(item_grams) >= share:
                 found.append((iid, qid, "wording"))
                 continue
         mine = set(w)
         hits = Counter(q for k in {key(o) for o in opts} if k for q in options.get(k, ()))
-        for qid, count in hits.most_common():
+        for qid, count in best_first(hits):
             if count < same_options:
                 break
             theirs = stems[qid]
