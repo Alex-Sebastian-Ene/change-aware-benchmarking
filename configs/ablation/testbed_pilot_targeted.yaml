@@ -1,0 +1,15 @@
+# Second dose pilot for the ablation test bed (30 Nov 2026): subject-targeted ladders with the
+# margin rule (cabench.testbed.specific_scores), and health with the mean-contrast rule used
+# before it, scored on all 10,225 held-out MMLU-Pro questions so that each subject's change is
+# measured well (the first pilot's 1,500 questions held only 102 on health). Read it with
+# testbed_truth.py: a good rule hurts the target subject far more than the others.
+bases:
+  qwen2.5-1.5b:
+    repo: Qwen/Qwen2.5-1.5B
+    sha: e5dfabbcffd9b0c7b31d89b82c5a6b72e663f32c
+    scores: /scratch/ase1g23/ablation/scores/qwen2.5-1.5b/scores.parquet
+families:
+  - {base: qwen2.5-1.5b, kind: targeted_neuron, targets: [health, law, math],
+     doses: [0.0005, 0.001, 0.002, 0.004]}
+  - {base: qwen2.5-1.5b, kind: targeted_neuron, targets: [health], select: contrast,
+     doses: [0.0005, 0.001, 0.002, 0.004]}

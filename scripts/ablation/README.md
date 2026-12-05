@@ -208,3 +208,147 @@ one to its parent.
 
 On Qwen2.5-0.5B (CPU, 3 questions) the scripts ran end to end, and a written variant gave
 bit-identical answers to the same ablation in memory.
+
+## Test bed for change detection
+
+Damaged copies of Qwen2.5-1.5B (600) and Qwen2.5-7B (200), each answering every held-out
+MMLU-Pro question (10,225) and every MMLU question (14,042), with each copy's true change. The
+package leaves out every question that copies one of the 1,807 MMLU-Pro targeting questions:
+210 of MMLU-Pro's (MMLU-Pro repeats some of its questions, 32 of these word for word) and 1,164
+of MMLU's. It is
+a test bed for checking whether a change detector (our IRT, MIRT and MBAT models) finds a
+change, measures it, and stays quiet when there is none. The code is
+`src/cabench/testbed.py`; the configs are `configs/ablation/testbed*.yaml`.
+
+A **ladder** damages a base model one way at four nested doses (each stage keeps the stage
+before's damage, like training checkpoints), so a detector can be asked about the change from
+the base model and from the stage before. Kinds: random neurons, random heads, neurons
+targeted at one MMLU-Pro subject (all layers, first half or second half), random neurons in
+one third of the layers (bands), and seeded Gaussian noise on every attention and MLP weight
+matrix. `testbed.yaml` lists the ladders and their doses.
+
+**Recipes, not weights.** All 800 copies as weights would take 2.5 TB. A variant is its
+recipe (kind, seed, target, layers, dose) and its id is a hash of the recipe and the base
+model's commit. `testbed_score.py` loads a base model once per job, builds each stage inside
+it (`Editor`), asks the questions (`BatchedScorer`) and restores the weights.
+`testbed_weights.py` writes chosen variants out as models for the pinned harness, built the
+same way (`tests/test_testbed.py` checks the written weights equal the scored ones). A
+targeted variant also needs the ranking file its units were chosen from: the scoring job saves
+each ladder's unit order (`_orders`), a resumed job stops if the order has changed, and
+`testbed_weights.py --results` stops unless its order is the scored one.
+
+**One folder, one run.** A variant's folder is named by its ladder and stage, which say nothing
+of its doses. So a job that finds answers in a folder checks them first (`variant.json`: the
+variant id, base commit, batching and `--limit`) and stops if they are another run's, as does
+`testbed_truth.py`: score pilots and other configs into folders of their own.
+
+**One way of asking.** bf16 rounding flips near-tied answers when the batch or the GPU type
+changes, so every model of a base is asked in exactly the same batches (fixed by the
+questions, the tokenizer and `--batch-size`, `--max-tokens` and `--max-cache-tokens`, which
+`variant.json` records) on L4s only. `BatchedScorer` runs each group's shared worked
+examples once per model and gives the same log-probabilities as asking one question at a
+time (to 1e-4 in the tests).
+
+**Doses** came from two pilots on 1,500 held-out MMLU-Pro questions
+(`testbed_pilot.yaml`) and on all of them for targeting (`testbed_pilot_targeted.yaml`),
+aiming at four stages from about -0.5 to -15 points.
+
+**Targeting.** Attribution (`score_units.py`) does not pick neurons whose loss falls on one
+subject, on the 1.5B over all held-out MMLU-Pro questions:
+- attribution for the subject minus the mean over the others (`target_scores`, the earlier
+  study's rule): health fell as much as the other subjects at every dose (0.02 to 0.2% of
+  neurons, -0.7 to -7.5 points on health against -1.3 to -7.9 elsewhere). Its picks included
+  neurons that matter for every subject: the first 50 from the 1.5B's second half held 11 of
+  the 20 with the highest mean attribution, among them layer 27 neuron 3927, which alone costs
+  about 4 points on every subject;
+- attribution minus the largest over the other subjects, leaving out the top 0.1% by mean
+  (`specific_scores`): health moved by less than 2 points up to 0.2%, while law neurons cost
+  law 3 to 4 points and biology 10 to 15.
+Attribution is a first-order estimate summed over the whole prompt, worked examples included,
+and it misjudges what zeroing does. `score_activity.py` instead measures how strongly each
+neuron writes on each subject's own question tokens (`neuron_activity`), and
+`testbed_pilot_activity.yaml` tries ranking by it (`activity_scores`): activity on the subject
+minus the mean (`activity`) or the largest (`activity-margin`) over the others.
+
+**MMLU and efficbench.** Our MMLU prompts and scoring reproduce the Open LLM Leaderboard's,
+where efficbench's MMLU answers come from: KnutJaegersberg/Qwen-1_8B-Llamafied, scored by the
+test bed's scorer in float16 (`configs/ablation/efficbench_check.yaml`), picked the
+leaderboard's option on 99.66% of 13,988 questions, and all 48 differences were near-ties.
+But efficbench numbers questions in the leaderboard's order, not cais/mmlu's, so its
+`abstract_algebra_0` is not our `abstract_algebra/0`: `efficbench_map.py` joins the two by
+question text, and the package ships the table (`mmlu_efficbench_items.csv`). That model's
+`merges.txt` is cut off at 1 MiB; the check loads a copy without the cut line, as the
+tokenizer of the time read it.
+
+### Running it
+
+All from `~/gdp/ablation` on Iridis. The run's jobs table (`run.tsv`) is kept apart from the
+evaluations' and the pilots' (`jobs.tsv`):
+
+```bash
+export TABLE=/scratch/$USER/testbed/run.tsv STEP=testbed_score CPUS=1
+R=/scratch/$USER/testbed/results
+# 1. Check the plan and the batches (no model is loaded; tokenizing takes a few minutes).
+python scripts/ablation/testbed_score.py --config configs/ablation/testbed.yaml \
+  --base qwen2.5-1.5b --out $R --dry-run
+# 2. Submit: one line per job, sized by the config's `jobs` section (--kinds for some kinds).
+python scripts/ablation/testbed_jobs.py --config configs/ablation/testbed.yaml --out $R |
+  while IFS=$'\t' read -r name time mem account partitions args; do
+    MEM=$mem ACCOUNT=$account PARTITIONS=$partitions \
+      scripts/finetune/eval_jobs.sh submit "$name" "$time" $args
+  done
+# 3. Resubmit pre-empted jobs (they carry on from the last finished set). Look at a job that
+#    failed or ran out of memory before resubmitting it: it would fail again. A job given a
+#    ladder name the config no longer has stops (FAILED), rather than score nothing.
+scripts/finetune/eval_jobs.sh resubmit
+# 4. The package: true changes, answer matrices, the efficbench map and a README (CPU; for
+#    all 802 models it took 5 minutes and about 4 GiB, so it can run on the login node; two
+#    builds under different PYTHONHASHSEEDs gave identical files on 1 Dec 2026).
+python scripts/ablation/testbed_truth.py --config configs/ablation/testbed.yaml \
+  --results $R --out /scratch/$USER/testbed/package \
+  --mmlu-map /scratch/$USER/testbed/mmlu_efficbench_items.csv
+# 5. 40 of the 1.5B variants as models, for the pinned harness (CPU, amd_student): two
+#    whole ladders of each kind. 9 minutes, 10.0 GiB peak. Rerun, it writes nothing again but
+#    lists any written variant lineage.csv lacks (move lineage.csv aside to rebuild it).
+sbatch -p amd_student -A student -c 1 --mem=13G --time=00:30:00 \
+  scripts/slurm/ablation.sbatch testbed_weights --config configs/ablation/testbed.yaml \
+  --base qwen2.5-1.5b --results $R --out /scratch/$USER/testbed/weights \
+  --ladders <10 ladder names>
+```
+
+The 40 written on 30 Nov 2026 (116 GB, `weights/lineage.csv`) are the ladders random_neuron
+s100 and s101, random_head s200 and s201, band_neuron early-s300 and late-s300, noise s400 and
+s401, and targeted_neuron health and law (activity-margin). `lineage.csv` lists them as
+`submit_evals.sh` and `evaluate.py --lineage` read lineage tables (variant, model_repo
+`testbed/<variant>`, model_id, path first).
+
+(Run the Python lines with the venv and environment that `ablation.sbatch` sets up.)
+
+The full run (30 Nov 15:50 to 1 Dec 10:35, 2026) was 45 jobs on the 7 L4s one user can hold at
+once (`l4` 2, `scavenger_l4` 3, `ecsstudents_l4` 2): 114.6 GPU-hours, 118.7 with the attempts
+that ran out of memory or were pre-empted. With 1 CPU, a 1.5B variant took 170 s on MMLU-Pro
+and 139 s on MMLU, a 7B variant 627 s and 515 s (means over all 601 and 201 models), plus 44 s
+to build a 7B noise stage. Peak memory was 4.2 GiB for the 1.5B (4.4 targeted; 4.8 with a noise
+ladder, which keeps a copy of every weight it perturbs) and 5.4 GiB for the 7B (5.9 targeted,
+15.2 with a noise ladder). A job lets go of one ladder's saved weights before the next ladder
+saves its own (`Editor.close`); before that fix a 7B job with two noise ladders held both
+copies at once and ran out of memory at 19G (30 Nov 2026). The GPUs were 97% busy on average
+(90-98% per job, from the jobs' nvidia-smi logs).
+A resubmitted job queues behind every older one, whatever their `nice` (job age outweighs
+it), so the three 7B noise jobs resubmitted after that fix were moved to `ecsstudents_l4`,
+whose two L4s would otherwise have sat idle: `scontrol update JobId=<id>
+Account=ecsstudents Partition=ecsstudents_l4 QOS=ecsstudents` (without the QOS the job waits
+forever as `InvalidQOS`).
+
+**Result** (tables in the package README): the four stages run from a near-null to plain
+damage on both bases. At stage 1 about half the variants' MMLU-Pro changes are not
+significant (medians -0.1 to -0.9 points by kind); at stage 3, 198 of 200 are; stage 4 ranges
+from -4.7 (targeted) to -32.6 points (7B early band). Targeted ladders hit their own subject
+harder than the others' mean in 13 of 14 subjects in the 1.5B (`activity-margin`; chemistry
+is the exception, and `activity` misses 5) and in all 14 in the 7B, by a median 12 points at
+stage 4. In 19 of 200 ladders a stage scores higher on MMLU-Pro than the stage before (by up
+to 1.2 points; 8 on MMLU, up to 2.6), so stages are ranked by their true change. These figures
+come from the package of 1 Dec 2026, which leaves out the 210 MMLU-Pro copies of targeting
+questions; with them, `activity` missed 3 and 18 ladders rose.
+The scorer copies only the options' log-probabilities to the CPU. Copying each batch's whole
+vocabulary grows memory by about 5 GiB over MMLU.

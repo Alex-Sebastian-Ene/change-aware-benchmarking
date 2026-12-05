@@ -1,0 +1,38 @@
+# Dose pilot for the ablation test bed (cabench.testbed): a grid of doses for each kind of
+# ladder that has not been measured yet, scored on 1,500 held-out MMLU-Pro questions, to choose
+# four doses per kind that span changes of about -0.5 to -15 points. Measured before (1.5B, full
+# MMLU-Pro): random neurons 1/2/5/10% gave -1.8/-2.7/-5.7/-9.0; random heads 2/5/10% gave
+# -1.6/-2.8/-8.1; health-targeted neurons 0.02/0.05/0.1/0.2% gave -1.1/-3.8/-3.7/-7.5.
+bases:
+  qwen2.5-1.5b:
+    repo: Qwen/Qwen2.5-1.5B
+    sha: e5dfabbcffd9b0c7b31d89b82c5a6b72e663f32c
+    scores: /scratch/ase1g23/ablation/scores/qwen2.5-1.5b/scores.parquet
+  qwen2.5-7b:
+    repo: Qwen/Qwen2.5-7B
+    sha: 57597c00770845ceba45271ba1b24c94bbcc7baf
+    scores: /scratch/ase1g23/ablation/scores/qwen2.5-7b/scores.parquet
+families:
+  - {base: qwen2.5-1.5b, kind: random_neuron, seeds: {start: 900, count: 1},
+     doses: [0.0025, 0.005, 0.01]}
+  - {base: qwen2.5-1.5b, kind: random_head, seeds: {start: 900, count: 1},
+     doses: [0.01, 0.15, 0.2]}
+  # Scored (30 Nov 2026) before `select` existed, with the mean-contrast rule, into folders
+  # named without the -contrast suffix. Its picks included neurons that matter for every
+  # subject (the second half's first 50 held 11 of the top 20), hence the margin rule.
+  - {base: qwen2.5-1.5b, kind: targeted_neuron, targets: [health], layers: [first, second],
+     select: contrast, doses: [0.0002, 0.0005, 0.001, 0.002, 0.004]}
+  - {base: qwen2.5-1.5b, kind: band_neuron, layers: [early, middle, late],
+     seeds: {start: 900, count: 1}, doses: [0.0025, 0.005, 0.01, 0.02, 0.04, 0.08]}
+  - {base: qwen2.5-1.5b, kind: noise, seeds: {start: 900, count: 1},
+     doses: [0.02, 0.05, 0.1, 0.2, 0.3, 0.5]}
+  - {base: qwen2.5-7b, kind: random_neuron, seeds: {start: 900, count: 1},
+     doses: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2]}
+  - {base: qwen2.5-7b, kind: random_head, seeds: {start: 900, count: 1},
+     doses: [0.01, 0.02, 0.05, 0.1, 0.2]}
+  - {base: qwen2.5-7b, kind: band_neuron, layers: [early, middle, late],
+     seeds: {start: 900, count: 1}, doses: [0.005, 0.01, 0.02, 0.04, 0.08]}
+  - {base: qwen2.5-7b, kind: noise, seeds: {start: 900, count: 1},
+     doses: [0.02, 0.05, 0.1, 0.2, 0.3, 0.5]}
+  - {base: qwen2.5-7b, kind: targeted_neuron, targets: [health],
+     doses: [0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01]}
