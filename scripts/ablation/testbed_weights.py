@@ -94,10 +94,11 @@ def main() -> None:
     base = config["bases"][a.base]
     ladders = [lad for lad in plan_ladders(config) if lad.base == a.base]
     if a.ladders:
-        wanted = a.ladders.split(",")
+        wanted = set(a.ladders.split(","))
         chosen = [lad for lad in ladders if lad.name in wanted]
-        if len(chosen) != len(wanted):
-            raise SystemExit(f"unknown ladders: {sorted(set(wanted) - {x.name for x in chosen})}")
+        unknown = wanted - {x.name for x in chosen}
+        if unknown:
+            raise SystemExit(f"unknown ladders: {sorted(unknown)}")
     else:
         chosen = [lad for kind in KINDS
                   for lad in [x for x in ladders if x.kind == kind][:a.per_kind]]
