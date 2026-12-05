@@ -27,6 +27,9 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.16.10",
 ]
+eci = [
+    "eci",
+]
 irt = [
     "matplotlib>=3.11.2",
     "scikit-learn>=1.9.1",
@@ -48,3 +51,6 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv.sources]
+eci = { git = "https://github.com/epoch-research/eci-public", rev = "e04929ab751531e558b1a61e86f436487c710ef8" }

@@ -6,8 +6,10 @@ import pandas as pd
 import pytest
 from scipy.special import expit
 
+from cabench import pairs as pairs_module
 from cabench.pairs import (
     change_interval,
+    change_target,
     corrected_change,
     drop_near_duplicates,
     find_pairs,
@@ -16,6 +18,9 @@ from cabench.pairs import (
     model_change,
     pair_problem,
     paired_change,
+    parent_context,
+    parent_design,
+    predict_child,
 )
 
 
@@ -208,3 +213,70 @@ def test_pick_run_skips_limited_and_incomplete_runs():
     files += run("3-partial", 5, 400_000)
     assert {path.split("/")[0] for path in pick_run(files)} == {"1-full"}
     assert pick_run(run("only-limited", N_SUBJECTS, 10_000)) == []
+
+
+def test_change_target_gives_the_variance_of_the_score_change():
+    rng = np.random.default_rng(5)
+    alpha, beta = rng.normal(1, 0.3, (2000, 2)), rng.normal(size=2000)
+    theta, shift = rng.normal(size=2), np.array([0.01, -0.02])
+    change = (expit((theta + shift) @ alpha.T - beta) - expit(theta @ alpha.T - beta)).mean()
+    assert shift @ change_target(alpha, beta, theta) @ shift == pytest.approx(change**2, rel=0.05)
+
+
+def test_parent_context_prior_is_the_parent_plus_training_shifts():
+    problem = simulate_family(np.random.default_rng(6), n_pairs=1, n_items=300)[0]
+    shifts = np.random.default_rng(7).normal(0.2, 0.1, (30, 1))
+    ctx = parent_context(problem, shifts)
+    assert ctx["theta"].mean(0) == pytest.approx(problem["theta_parent"] + shifts.mean(0))
+    assert ctx["prior_cov"][0, 0] == pytest.approx(shifts.var(ddof=1), rel=1e-3)
+
+
+def test_prior_centre_reproduces_the_training_pairs_average_change():
+    problems = simulate_family(np.random.default_rng(10), n_pairs=20)
+    mean, _ = learn_prior(problems)
+    implied = [(expit(p["offset"] + p["X"] @ mean) - p["y_parent"]).mean() for p in problems]
+    true = [p["true_change"] for p in problems]
+    assert np.mean(implied) == pytest.approx(np.mean(true), abs=1e-3)
+
+
+def test_cauchy_prior_keeps_a_large_shift_that_a_gaussian_prior_shrinks(monkeypatch):
+    rng = np.random.default_rng(11)
+    n_items = 2000
+    alpha, beta = rng.normal(1, 0.3, (n_items, 1)), rng.normal(size=n_items)
+    codes, train_theta = np.zeros(n_items, dtype=int), rng.normal(size=(100, 1))
+
+    def pair(shift):
+        theta = rng.normal()
+        parent = (rng.random(n_items) < expit(theta * alpha[:, 0] - beta)).astype(float)
+        child = (rng.random(n_items) < expit((theta + shift) * alpha[:, 0] - beta)).astype(float)
+        return pair_problem(parent, child, alpha, beta, train_theta, codes, 1)
+
+    # training fine-tunes barely move; the tested ones move far (about +20 points)
+    prior = learn_prior([pair(rng.normal(0, 0.05)) for _ in range(20)])
+    tests = [(pair(1.0), rng.permutation(n_items)[:200]) for _ in range(15)]
+    errors = {}
+    for name, nu in (("cauchy", 1), ("gaussian", 1e9)):  # a huge nu is effectively Gaussian
+        monkeypatch.setattr(pairs_module, "SHIFT_NU", nu)
+        errors[name] = np.mean([model_change(p, it, prior) - p["true_change"] for p, it in tests])
+    assert abs(errors["cauchy"]) < 0.01
+    assert errors["gaussian"] < -0.02
+
+
+def test_predictions_average_over_uncertainty_so_they_are_less_extreme():
+    problems = simulate_family(np.random.default_rng(12), n_pairs=10)
+    prior = learn_prior(problems[:8])
+    problem = problems[9]
+    few = np.arange(5)
+    p = predict_child(problem, few, prior)
+    plug_in = expit(problem["offset"] + problem["X"] @ prior[0])
+    assert np.abs(p - 0.5).mean() < np.abs(plug_in - 0.5).mean()
+
+
+def test_parent_design_does_not_depend_on_the_child():
+    rng = np.random.default_rng(13)
+    problem = simulate_family(rng, n_pairs=1, n_items=400)[0]
+    shifts = rng.normal(0, 0.1, (20, 1))
+    items = parent_design(problem, shifts, 30)
+    flipped = {**problem, "y_child": 1 - problem["y_child"]}
+    assert len(set(items)) == 30
+    assert np.array_equal(items, parent_design(flipped, shifts, 30))
