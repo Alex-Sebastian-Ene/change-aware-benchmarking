@@ -678,8 +678,6 @@ def main() -> None:
     a = p.parse_args()
     OPTIONS["drop_pending"] = a.drop_pending
     a.out.mkdir(parents=True, exist_ok=True)
-    for old in list(a.out.glob("[0-9]_*.p*")):  # the earlier, captioned versions
-        old.unlink()
     res = Results(a.report)
     print(f"{len(res.models)} models, {len(res.changes)} comparisons, made {res.made}")
     if a.ablation:
