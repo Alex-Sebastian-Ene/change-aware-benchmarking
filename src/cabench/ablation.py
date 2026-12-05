@@ -166,7 +166,7 @@ def model_id(model_dir) -> str:
     """40-hex id of a model folder: SHA-256 over every file's relative path and SHA-256.
 
     It has the shape of a commit so the pinned harness accepts it as a model revision. Keep
-    it in step with cabench.harness.pins.local_model_id.
+    it in step with cabench.harness.verify.local_model_id.
     """
     root = Path(model_dir)
     h = hashlib.sha256()
