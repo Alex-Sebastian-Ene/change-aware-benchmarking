@@ -25,20 +25,22 @@ from cabench.design import voptimal_gain as voptimal_gain
 from cabench.design import voptimal_static as voptimal_static
 
 
-def fit_mirt(Y, n_dims=2, epochs=2000, lr=0.05, l2=1e-3, seed=0):
+def fit_mirt(Y, n_dims=2, epochs=2000, lr=0.05, l2=1e-3, seed=0, device="cpu"):
     """Fit on a 0/1 matrix Y (models x items). NaN means no response and is skipped.
 
+    device is a torch device, such as "mps" on a Mac.
     Returns theta (M, D), alpha (Q, D), beta (Q,) and the training loss per epoch.
     """
-    Y = torch.as_tensor(Y, dtype=torch.float32)
+    Y = torch.as_tensor(Y, dtype=torch.float32, device=device)
     observed = ~torch.isnan(Y)
     Y = torch.nan_to_num(Y)
     scale = Y.numel() / observed.sum()  # exactly 1 on a complete matrix: baseline unchanged
     torch.manual_seed(seed)
     n_models, n_items = Y.shape
-    theta = (torch.randn(n_models, n_dims) * 0.1).requires_grad_()
-    alpha = (torch.randn(n_items, n_dims) * 0.1).requires_grad_()
-    beta = torch.zeros(n_items, requires_grad=True)
+    # drawn on the CPU, so a seed gives the same start on every device
+    theta = (torch.randn(n_models, n_dims) * 0.1).to(device).requires_grad_()
+    alpha = (torch.randn(n_items, n_dims) * 0.1).to(device).requires_grad_()
+    beta = torch.zeros(n_items, requires_grad=True, device=device)
     opt = torch.optim.Adam([theta, alpha, beta], lr=lr)
 
     history = []
@@ -50,7 +52,8 @@ def fit_mirt(Y, n_dims=2, epochs=2000, lr=0.05, l2=1e-3, seed=0):
         (nll + reg).backward()
         opt.step()
         history.append(nll.item())
-    return theta.detach().numpy(), alpha.detach().numpy(), beta.detach().numpy(), history
+    theta, alpha, beta = (x.detach().cpu().numpy() for x in (theta, alpha, beta))
+    return theta, alpha, beta, history
 
 
 def fit_mirt_bayes(Y, n_dims=2, epochs=2000, lr=0.05, seed=0):
