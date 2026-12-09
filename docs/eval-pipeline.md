@@ -315,6 +315,12 @@ pinned revisions into `HF_HOME`, so offline compute nodes can read them.
    It must run inside the container: the dataset cache has to be written by the same
    `datasets` version that will read it.
 
+   For GPQA, run this once per subset, never several subsets in one command. Its task files
+   shuffle the answer options with one random state, so loading subsets together changes the
+   order, and `datasets` caches whichever order comes first. One at a time gives the order the
+   leaderboard used for Qwen2.5-0.5B. The harness seeds its own loads and stops if the cached
+   order is wrong.
+
 3. For a model that's also in the public data, compare one prompt with the leaderboard's.
    They must be identical:
 
@@ -386,7 +392,7 @@ records `limit`, so a partial run can always be told apart.
 
 ### 5.3 Full runs
 
-Same command without `LIMIT` and `OUT`. Allow about 1–3 hours per 0.5B model with the HF backend:
+Same command without `LIMIT` and `OUT`. Allow up to one hour per 0.5B model with the HF backend:
 
 ```bash
 sbatch --export=ALL,MODEL_REPO=Qwen/Qwen2.5-0.5B,MODEL_SHA=<sha>,CONFIG=configs/harness/<config>.yaml \
@@ -542,6 +548,7 @@ multiple-choice tasks) and judges the result.
 | `PinMismatch: lockfile_sha256` | `uv.lock` changed since the config was made | Restore `uv.lock`, or make a new config |
 | `PinMismatch: lm_eval is imported from …` | `lm_eval` loaded from somewhere other than the checkout | Reinstall with `pip install -e $FORK` in the venv; deactivate conda |
 | `PinMismatch: transformers_version` | The venv or image has a different transformers | Make a new config with the printed version |
+| `PinMismatch: … documents: the cached ones weren't made with seed 0` | A task with shuffled options (GPQA) was first loaded with another random state | Delete the `cache-*.arrow` file it names, then rerun |
 | `NameError: name 'LLM' is not defined` | A `backend: vllm` config (see Known issues) | Use an `hf` config |
 | `PinMismatch: local checkpoint … model id` | The folder changed after its id was computed, or the wrong id was passed | Check it's the right folder; if the change was intended, recompute the id (5.4) |
 | `PinMismatch: … is a PEFT adapter` | The folder holds only adapter weights | Merge it into its base model and save the whole model |
