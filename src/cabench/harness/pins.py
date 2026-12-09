@@ -64,8 +64,9 @@ class HarnessPin:
 
 @dataclass(frozen=True)
 class ModelPin:
-    repo: str
-    sha: str  # 40-char model commit
+    repo: str  # Hub repo; for a local checkpoint, the name its rows get, e.g. finetune/<run>
+    sha: str  # 40-char model commit; for a local checkpoint, verify.local_model_id(path)
+    path: Path | None = None  # local checkpoint folder; None = load `repo` from the Hub cache
 
 
 @dataclass(frozen=True)
