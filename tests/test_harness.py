@@ -2,8 +2,10 @@
 
 import importlib.util
 import json
+import random
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -27,6 +29,7 @@ from cabench.harness.verify import (
     sha256_file,
     verify_harness,
     verify_local_model,
+    verify_task,
 )
 
 SHA = "a" * 40
@@ -263,6 +266,81 @@ def test_verify_harness_refuses_empty_pins(repo, tmp_path):
     empty = HarnessPin(lm_eval_repo="x", lm_eval_sha=SHA, vllm_version="0.0.0")
     with pytest.raises(PinMismatch, match="lockfile_sha256"):
         verify_harness(empty, repo, tmp_path / "uv.lock", tmp_path / "img.sif")
+
+
+# ---------- random process_docs (GPQA shuffles its options) ----------
+
+
+def _shuffle(dataset):
+    def add_options(doc):
+        options = list("ABCD")
+        random.shuffle(options)
+        return {"options": options}
+
+    return dataset.map(add_options)
+
+
+class _FakeTask:
+    """Like lm-eval's ConfigurableTask: every eval_docs access runs process_docs again."""
+
+    def __init__(self, dataset, process_docs):
+        self.dataset = dataset
+        self.config = SimpleNamespace(
+            metadata={"version": "1.0"},
+            dataset_path=TASK.dataset_repo,
+            dataset_kwargs={"revision": SHA},
+            process_docs=process_docs,
+        )
+        self.task_docs = self.eval_docs
+
+    @property
+    def eval_docs(self):
+        return self.config.process_docs(self.dataset) if self.config.process_docs else self.dataset
+
+
+class _FakeManager:
+    def __init__(self, dataset, process_docs=_shuffle):
+        self.args = dataset, process_docs
+
+    def load(self, names):
+        return {"tasks": {n: _FakeTask(*self.args) for n in names}}
+
+
+@pytest.fixture
+def dataset_on_disk(tmp_path):
+    """Loads the same saved dataset; map() results are cached next to it, as for Hub datasets."""
+    datasets = pytest.importorskip("datasets")
+    datasets.enable_caching()
+
+    def load(name):
+        path = tmp_path / name
+        if not path.exists():
+            datasets.Dataset.from_dict({"q": list(range(50))}).save_to_disk(path)
+        return datasets.load_from_disk(path)
+
+    return load
+
+
+def test_verify_task_seeds_random_process_docs(dataset_on_disk):
+    orders = []
+    for name in ("first", "second"):  # two empty caches
+        random.seed()
+        dataset = dataset_on_disk(name)
+        verify_task(TASK, _FakeManager(dataset))
+        orders.append(_shuffle(dataset)["options"][:])  # read from the cache, as a run would
+    assert orders[0] == orders[1]
+
+
+def test_verify_task_refuses_docs_cached_with_another_seed(dataset_on_disk):
+    dataset = dataset_on_disk("stale")
+    random.seed(1)
+    _shuffle(dataset)
+    with pytest.raises(PinMismatch, match=r"documents.*cache-\w+\.arrow"):
+        verify_task(TASK, _FakeManager(dataset))
+
+
+def test_verify_task_without_process_docs():
+    verify_task(TASK, _FakeManager([{"q": 1}], process_docs=None))
 
 
 # ---------- local checkpoints ----------
