@@ -6,7 +6,7 @@ from pathlib import Path
 
 from cabench.harness.manifest import build_manifest, write_manifest
 from cabench.harness.pins import HarnessConfig, HarnessPin, ModelPin, TaskPin, is_full_sha
-from cabench.harness.verify import check, verify_harness, verify_task
+from cabench.harness.verify import check, verify_harness, verify_local_model, verify_task
 
 TASK_DIR = Path("configs/tasks")
 
@@ -28,7 +28,10 @@ def build_model_args(model: ModelPin, harness: HarnessPin) -> str:
     vllm: tokenizer_revision is set too, because lm-eval's vllm backend doesn't default
     it to `revision`, so without it the tokenizer would come from the repo's main branch.
     hf: HFLM loads the tokenizer at `revision` itself and has no tokenizer_revision.
+    A local checkpoint has no revisions: verify_local_model checks its contents instead.
     """
+    if model.path is not None:
+        return f"pretrained={model.path},dtype={harness.dtype}"
     args = f"pretrained={model.repo},revision={model.sha},"
     if harness.backend == "vllm":
         args += f"tokenizer_revision={model.sha},"
@@ -52,6 +55,8 @@ def run(
 
     if not is_full_sha(model.sha):
         raise ValueError(f"model sha must be a full 40-char sha, got {model.sha!r}")
+    if model.path is not None:
+        verify_local_model(model)
 
     harness = config.harness
     verify_harness(harness, lm_eval_dir, lockfile, sif)
