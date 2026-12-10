@@ -215,3 +215,44 @@ def test_ingest_own_refuses_a_name_lineage_disagrees_with(tmp_path):
     assert result.returncode != 0 and "the run calls it 'finetune/renamed'" in result.stderr
     assert not data.exists()  # nothing written
 
+
+# --- leaderboard metadata for models that also have own runs ---
+
+
+@pytest.fixture
+def leaderboard(monkeypatch):
+    """A stand-in for open-llm-leaderboard/contents; records whether it was loaded."""
+    import types
+
+    table = pd.DataFrame(
+        {
+            "fullname": [BASE],
+            "Model sha": [BASE_SHA],
+            "Architecture": ["Qwen2ForCausalLM"],
+            "#Params (B)": [0.49],
+            "Base Model": [BASE],
+        }
+    )
+    loads = []
+
+    def load_dataset(name, split):
+        loads.append(name)
+        return types.SimpleNamespace(to_pandas=lambda: table)
+
+    monkeypatch.setitem(sys.modules, "datasets", types.SimpleNamespace(load_dataset=load_dataset))
+    return loads
+
+
+@pytest.mark.parametrize("order", [["own", "public"], ["public", "own"]])
+def test_model_with_own_and_public_rows_gets_leaderboard_metadata(leaderboard, order):
+    long = long_rows([(BASE, BASE_SHA, s) for s in order] + [("ablation/x", "3" * 40, "own")])
+    models = build_tables.build_models(long).set_index("model_id")
+    assert leaderboard and models.loc[BASE, "family"] == "Qwen2"
+    assert models.loc[BASE, "params_b"] == pytest.approx(0.49)
+    assert pd.isna(models.loc[BASE, "parent_model"])  # its own base: not a parent
+    assert pd.isna(models.loc["ablation/x", "family"])
+
+
+def test_own_only_store_does_not_load_leaderboard(leaderboard):
+    build_tables.build_models(long_rows([(BASE, BASE_SHA, "own")]))
+    assert leaderboard == []

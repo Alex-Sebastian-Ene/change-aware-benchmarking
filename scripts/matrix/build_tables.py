@@ -103,12 +103,17 @@ def build_models(long: pd.DataFrame, lineage: pd.DataFrame | None = None) -> pd.
     Returns:
         pd.DataFrame: One row per (model_id, model_revision), columns in
         MODELS_SCHEMA order. Metadata columns are NaN where the leaderboard
-        summary table has no match. parent_model and checkpoint_step come from
-        `lineage` where it has the model; split is left empty.
+        summary table has no match. A model with public rows also gets them for
+        its own runs, which share its model_id and model_revision. parent_model
+        and checkpoint_step come from `lineage` where it has the model; split is
+        left empty.
     """
     models = (long[["model_id", "model_revision", "source"]].drop_duplicates(["model_id", "model_revision"]).reset_index(drop=True))
     meta = pd.DataFrame(columns=["model_id", "model_revision", "family", "params_b", "parent_model"])
-    if (models["source"] == "public").any():
+    # Test the long table, not `models`: a model with own and public rows keeps the
+    # source of its first row there, so a store whose public models all have own runs too
+    # would never load the summary table.
+    if (long["source"] == "public").any():
         from datasets import load_dataset
         s = load_dataset("open-llm-leaderboard/contents", split="train").to_pandas()
         meta = pd.DataFrame({
