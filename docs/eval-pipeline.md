@@ -455,8 +455,8 @@ uv run python scripts/check_schema.py $DATA
 that means the own questions don't match the public ones.
 
 **Local checkpoints.** For a run of a local checkpoint, `ingest_own.py` also looks for the
-`lineage.csv` that the ablation or fine-tuning scripts wrote beside it (up to three folders
-above the model folder). It copies the checkpoint's row to `$DATA/lineage/<model id>.csv`,
+`lineage.csv` that the ablation or fine-tuning scripts wrote beside it (in the two folders
+above the model folder, where those scripts put it). It copies the checkpoint's row to `$DATA/lineage/<model id>.csv`,
 and `build_tables.py` reads every file there to fill the models table:
 
 | Column | Fine-tuning checkpoint | Ablation copy |

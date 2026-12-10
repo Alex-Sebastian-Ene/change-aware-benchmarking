@@ -109,6 +109,7 @@ def test_find_row_looks_above_the_model_folder(tmp_path):
     assert src == path and row["step"].tolist() == ["100"]
     assert find_row(tmp_path / "runs/run/s100/model", "9" * 40) is None
     assert find_row(tmp_path / "elsewhere/x/model", "2" * 40) is None
+    assert find_row(tmp_path / "runs/run/s100/deeper/model", "2" * 40) is None  # 3 up
 
 
 def long_rows(models: list[tuple[str, str, str]]) -> pd.DataFrame:
@@ -213,3 +214,4 @@ def test_ingest_own_refuses_a_name_lineage_disagrees_with(tmp_path):
     result = ingest(run, data)
     assert result.returncode != 0 and "the run calls it 'finetune/renamed'" in result.stderr
     assert not data.exists()  # nothing written
+
