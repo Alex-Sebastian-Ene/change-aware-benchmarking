@@ -5,6 +5,10 @@
 Writes <data>/long/<benchmark>/own_<run_id>.parquet per benchmark and never overwrites one.
 Subtasks that share a benchmark (the three MuSR tasks) go into the same file.
 Smoke runs (manifest limit set) are refused.
+
+For a local checkpoint (manifest model.path), its row of the lineage.csv beside it is
+copied to <data>/lineage/<model_revision>.csv, from which build_tables.py fills
+parent_model and checkpoint_step.
 """
 
 import argparse
@@ -20,6 +24,7 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from utils.ingest import BENCHMARKS, read_samples  # noqa: E402
+from utils.lineage import find_row  # noqa: E402
 from utils.schema import LONG, conform  # noqa: E402
 
 PINNED_SUFFIX = "_pinned"
@@ -72,12 +77,46 @@ def main() -> int:
             sys.exit(f"{out} already exists")
         outputs.append((benchmark, long_df, out))
 
+    lineage = lineage_row(m, a.data)
+
     for benchmark, long_df, out in outputs:
         out.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(conform(long_df, LONG, "long"), out)
         mean = long_df["correct"].mean()
         print(f"{benchmark}: {len(long_df)} rows, mean correct {mean:.4f} -> {out}")
+    if lineage is not None:
+        row, out = lineage
+        out.parent.mkdir(parents=True, exist_ok=True)
+        row.to_csv(out, index=False)
+        print(f"lineage -> {out}")
     return 0
+
+
+def lineage_row(m: dict, data: Path) -> tuple[pd.DataFrame, Path] | None:
+    """A local checkpoint's lineage row and where it goes in the store, or None.
+
+    Exits if the store already holds a different row for the model, or if lineage.csv
+    names the model differently from the run (build_tables.py couldn't match them).
+    """
+    model = m["model"]
+    if not model.get("path"):
+        return None  # a Hub model
+    found = find_row(model["path"], model["sha"])
+    if found is None:
+        print(f"  note: no lineage.csv above {model['path']} lists {model['sha'][:12]}; "
+              "parent_model and checkpoint_step stay empty")
+        return None
+    src, row = found
+    names = set(row["model_repo"])
+    if names != {model["repo"]}:
+        sys.exit(f"{src} calls {model['sha'][:12]} {sorted(names)}, the run calls it "
+                 f"{model['repo']!r}: rerun with the lineage name, or fix the table")
+    out = data / "lineage" / f"{model['sha']}.csv"
+    if out.exists() and not pd.read_csv(out, dtype=str, keep_default_na=False).equals(
+        row.fillna("").reset_index(drop=True)
+    ):
+        sys.exit(f"{out} already holds a different lineage row for this model")
+    return row, out
 
 
 if __name__ == "__main__":

@@ -11,9 +11,12 @@ Outputs (spec v1, as in the starter repo's gdp_matrix/schema.py and matrix.py):
 
 The long table is the source of truth; everything here is regenerated from it,
 so rerun this script after every ingest and never edit its outputs by hand.
+Local checkpoints get parent_model and checkpoint_step from <data>/lineage/*.csv, which
+ingest_own.py fills (utils/lineage.py), and from any --lineage tables.
 
 Usage (login node: it reads the leaderboard's summary table for model metadata):
-    python build_tables.py --data /scratch/$USER/data --raw /scratch/$USER/leaderboard_raw
+    python build_tables.py --data /scratch/$USER/data --raw /scratch/$USER/leaderboard_raw \
+        [--lineage <dir>/lineage.csv ...]
 """
 from __future__ import annotations
 
@@ -27,6 +30,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from utils.ingest import BENCHMARKS, read_details, read_items   # as ingest_public.py
+from utils.lineage import KEY as LINEAGE_KEY
+from utils.lineage import read_store as read_lineage_store
 
 ITEMS_SCHEMA = pa.schema([
     ("item_id", pa.string()),
@@ -88,15 +93,18 @@ def public_items(raw_root: Path, benchmark: str, version: str) -> pd.DataFrame:
 # Models: one row per (model_id, model_revision) in the long table, with
 # metadata from the leaderboard summary table for public models.
 # ---------------------------------------------------------------------------
-def build_models(long: pd.DataFrame) -> pd.DataFrame:
+def build_models(long: pd.DataFrame, lineage: pd.DataFrame | None = None) -> pd.DataFrame:
     """
     Args:
         long (pd.DataFrame): The long response table.
+        lineage (pd.DataFrame | None): utils.lineage.read_store output: model_id,
+            model_revision, parent_model, checkpoint_step of local checkpoints.
 
     Returns:
         pd.DataFrame: One row per (model_id, model_revision), columns in
         MODELS_SCHEMA order. Metadata columns are NaN where the leaderboard
-        summary table has no match; checkpoint_step and split are left empty.
+        summary table has no match. parent_model and checkpoint_step come from
+        `lineage` where it has the model; split is left empty.
     """
     models = (long[["model_id", "model_revision", "source"]].drop_duplicates(["model_id", "model_revision"]).reset_index(drop=True))
     meta = pd.DataFrame(columns=["model_id", "model_revision", "family", "params_b", "parent_model"])
@@ -112,6 +120,11 @@ def build_models(long: pd.DataFrame) -> pd.DataFrame:
         }).drop_duplicates(["model_id", "model_revision"])
     models = models.merge(meta, on=["model_id", "model_revision"], how="left")
     models["checkpoint_step"] = pd.array([pd.NA] * len(models), dtype="Int64")
+    if lineage is not None and len(lineage):
+        found = models[LINEAGE_KEY].merge(lineage, on=LINEAGE_KEY, how="left", validate="1:1")
+        has = found["parent_model"].notna().to_numpy()
+        models.loc[has, "parent_model"] = found.loc[has, "parent_model"].to_numpy()
+        models["checkpoint_step"] = found["checkpoint_step"].astype("Int64").to_numpy()
     models["split"] = None
     return models[MODELS_SCHEMA.names]
 
@@ -179,8 +192,15 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, help="Parquet store root (contains long/)")
     ap.add_argument("--raw", required=True, help="download_details.py output folder")
+    ap.add_argument("--lineage", nargs="+", type=Path, default=[],
+                    help="lineage.csv tables to read besides <data>/lineage/, e.g. for runs "
+                         "ingested before ingest_own.py saved lineage")
     args = ap.parse_args()
     data, raw_root = Path(args.data), Path(args.raw)
+    try:
+        lineage = read_lineage_store(data, args.lineage)
+    except ValueError as e:
+        sys.exit(str(e))
 
     long = pd.read_parquet(data / "long")
     no_rev = long.loc[long["model_revision"].isna(), "model_id"].unique().tolist()
@@ -200,10 +220,13 @@ def main() -> None:
     write(items, ITEMS_SCHEMA, data / "items.parquet")
     print(f"items.parquet:  {len(items)} items")
 
-    models = build_models(long)
+    models = build_models(long, lineage)
     no_meta = models.loc[models["family"].isna(), "model_id"].tolist()
     if no_meta:
         print(f"  note: no summary-table metadata for {no_meta[:5]}")
+    own = models[models["source"] != "public"]
+    print(f"  lineage: parent_model for {own['parent_model'].notna().sum()} of {len(own)} own "
+          f"models, checkpoint_step for {own['checkpoint_step'].notna().sum()}")
     write(models, MODELS_SCHEMA, data / "models.parquet")
     print(f"models.parquet: {len(models)} models")
 
