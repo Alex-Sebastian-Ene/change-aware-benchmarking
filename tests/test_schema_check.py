@@ -146,6 +146,27 @@ def test_missing_whole_benchmark(configs):
     assert "r1: 3 rows, expected 5" in text(t, configs)
 
 
+def test_tasks_sharing_a_benchmark_count_its_items_once(tmp_path):
+    # Like MuSR: three subtasks, one benchmark, and a run has one row per item.
+    d = tmp_path / "shared"
+    d.mkdir()
+    write_config(d, "musr", ["a_pinned", "b_pinned", "c_pinned"], benchmark="arc")
+    configs, _ = load_configs(d)
+    (cid,) = configs
+    t = {
+        "long": pd.DataFrame(
+            [("r1", i, "m1", REV1, cid, "own") for i in ARC], columns=LONG_COLUMNS
+        ),
+        "models": pd.DataFrame({"model_id": ["m1"], "model_revision": [REV1]}),
+        "items": pd.DataFrame(
+            {"item_id": ARC, "benchmark": ["arc"] * 3, "benchmark_version": ["1.0"] * 3}
+        ),
+    }
+    assert failing(t, configs) == set()
+    t["long"] = t["long"].iloc[:2]
+    assert "r1: 2 rows, expected 3" in text(t, configs)
+
+
 def test_items_of_other_version_not_counted(configs):
     _, counts, _ = names(configs)
     t = make_tables(configs)

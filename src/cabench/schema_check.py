@@ -97,10 +97,16 @@ def _own_rows(long: pd.DataFrame) -> pd.DataFrame:
 
 
 def _expected_rows(items: pd.DataFrame, configs: dict[str, HarnessConfig]) -> dict[str, int]:
-    """config_id -> number of items in the config's tasks."""
+    """config_id -> number of items in the config's tasks.
+
+    Tasks that share a benchmark (MuSR's three subtasks are all leaderboard_musr) share its
+    items, so each (benchmark, version) is counted once.
+    """
     counts = items.drop_duplicates("item_id").value_counts(["benchmark", "benchmark_version"])
     return {
-        config_id: sum(int(counts.get((t.benchmark, t.yaml_version), 0)) for t in c.tasks)
+        config_id: sum(
+            int(counts.get(key, 0)) for key in {(t.benchmark, t.yaml_version) for t in c.tasks}
+        )
         for config_id, c in configs.items()
     }
 
