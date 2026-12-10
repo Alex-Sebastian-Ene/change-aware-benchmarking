@@ -184,7 +184,7 @@ uv run --group matrix python scripts/matrix/build_tables.py --data DATA --raw RA
 | Output | Contents |
 |--------|----------|
 | `items.parquet` | One row per item: `item_id`, `benchmark`, `benchmark_version`, `subtask`, `source_index`, `answer_key`, `ref_prompt_tokens`. |
-| `models.parquet` | One row per `(model_id, model_revision)`: `family`, `params_b` and `parent_model` come from the leaderboard summary dataset `open-llm-leaderboard/contents` for public models, including their own runs at the same revision. For local checkpoints, `parent_model` and `checkpoint_step` come from their lineage (see `docs/eval-pipeline.md`, Part 6). `split` is left empty. |
+| `models.parquet` | One row per `(model_id, model_revision)`: `family`, `params_b` and `parent_model` come from the leaderboard summary dataset `open-llm-leaderboard/contents` for public models, including their own runs at the same revision. For local checkpoints, `parent_model` and `checkpoint_step` come from their lineage (see `docs/eval-pipeline.md`, Part 6). `source` is `public` for a model with any public rows, even if we ran it too, and `own` otherwise. `split` is left empty. |
 | `matrices/<benchmark>__<config_id>.parquet` | Rows are `model_id@model_revision` and columns are `item_id` in items-table order. Values are `1.0`, `0.0` or `NaN`. `NaN` means there was no response and is never 0. |
 
 For each model and config, the earliest run (by `timestamp`) is canonical.

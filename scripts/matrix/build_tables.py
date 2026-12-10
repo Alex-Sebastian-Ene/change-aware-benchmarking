@@ -106,14 +106,16 @@ def build_models(long: pd.DataFrame, lineage: pd.DataFrame | None = None) -> pd.
         summary table has no match. A model with public rows also gets them for
         its own runs, which share its model_id and model_revision. parent_model
         and checkpoint_step come from `lineage` where it has the model; split is
-        left empty.
+        left empty. source is "public" for a model with any public rows (it is on
+        the leaderboard, even if we also ran it), else "own".
     """
-    models = (long[["model_id", "model_revision", "source"]].drop_duplicates(["model_id", "model_revision"]).reset_index(drop=True))
+    key = ["model_id", "model_revision"]
+    models = long[key].drop_duplicates().reset_index(drop=True)
+    public = long.loc[long["source"] == "public", key].drop_duplicates()
+    on_leaderboard = models.merge(public, on=key, how="left", indicator=True)["_merge"] == "both"
+    models["source"] = np.where(on_leaderboard, "public", "own")
     meta = pd.DataFrame(columns=["model_id", "model_revision", "family", "params_b", "parent_model"])
-    # Test the long table, not `models`: a model with own and public rows keeps the
-    # source of its first row there, so a store whose public models all have own runs too
-    # would never load the summary table.
-    if (long["source"] == "public").any():
+    if len(public):
         from datasets import load_dataset
         s = load_dataset("open-llm-leaderboard/contents", split="train").to_pandas()
         meta = pd.DataFrame({
