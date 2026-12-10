@@ -250,6 +250,9 @@ def test_model_with_own_and_public_rows_gets_leaderboard_metadata(leaderboard, o
     assert leaderboard and models.loc[BASE, "family"] == "Qwen2"
     assert models.loc[BASE, "params_b"] == pytest.approx(0.49)
     assert pd.isna(models.loc[BASE, "parent_model"])  # its own base: not a parent
+    # on the leaderboard, so public whichever row comes first; the copy is ours only
+    assert models["source"].to_dict() == {BASE: "public", "ablation/x": "own"}
+    assert models.index.tolist() == [BASE, "ablation/x"]  # first-appearance order kept
     assert pd.isna(models.loc["ablation/x", "family"])
 
 
