@@ -18,7 +18,9 @@ import pandas as pd
 
 FILENAME = "lineage.csv"
 KEY = ["model_id", "model_revision"]  # matrix names of lineage's model_repo, model_id
-SEARCH_LEVELS = 3  # how far above the model folder to look for lineage.csv
+# The scripts put lineage.csv two folders above the model (<dir>/lineage.csv for
+# <dir>/<name>/model). If they change, update this with them.
+SEARCH_LEVELS = 2
 
 
 def read_lineage(path: Path) -> pd.DataFrame:
