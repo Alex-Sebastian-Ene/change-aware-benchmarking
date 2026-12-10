@@ -454,6 +454,21 @@ uv run python scripts/check_schema.py $DATA
 `build_tables.py` refuses to continue if any own `item_id` is missing from the items table;
 that means the own questions don't match the public ones.
 
+**Local checkpoints.** For a run of a local checkpoint, `ingest_own.py` also looks for the
+`lineage.csv` that the ablation or fine-tuning scripts wrote beside it (up to three folders
+above the model folder). It copies the checkpoint's row to `$DATA/lineage/<model id>.csv`,
+and `build_tables.py` reads every file there to fill the models table:
+
+| Column | Fine-tuning checkpoint | Ablation copy |
+|---|---|---|
+| `parent_model` | `parent_repo`: the base model for the first checkpoint, the previous checkpoint after that | `base_repo` |
+| `checkpoint_step` | `step` | empty |
+
+`ingest_own.py` stops if `lineage.csv` names the model differently from the run's
+`MODEL_REPO`, since `build_tables.py` couldn't then match them, and prints a note if it
+finds no row. For runs ingested before this, pass the tables to `build_tables.py` directly:
+`--lineage <dir>/lineage.csv ...`. It stops if two tables disagree about one model.
+
 For Qwen2.5-0.5B on MMLU-Pro, expect 12,032 rows per run after duplicates are removed.
 
 ---
