@@ -1,6 +1,8 @@
 """Verify that the environment matches the pins. Fail loudly on any drift."""
 
 import importlib.util
+import json
+import random
 import subprocess
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
@@ -9,6 +11,8 @@ from pathlib import Path
 from cabench.harness.parsers import get_parser
 from cabench.harness.pins import HarnessPin, ModelPin, TaskPin
 
+# Python `random` seed for loading tasks: lm-eval's default, so the leaderboard's too.
+TASK_SEED = 0
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer.model", "vocab.json")  # any one will do
 
 
@@ -112,8 +116,44 @@ def verify_harness(pin: HarnessPin, lm_eval_dir: Path, lockfile: Path, sif: Path
     check("apptainer_digest", sha256_file(sif), pin.apptainer_digest)
 
 
+def verify_docs(name: str, task) -> None:
+    """Check the documents lm-eval will use are the ones process_docs gives from TASK_SEED.
+
+    A process_docs can be random (GPQA's shuffles the answer options). datasets caches its
+    output on disk and reuses it whatever the seed, so a load with another random state,
+    such as several GPQA subsets in one lm_eval command, would fix the wrong order for
+    every later run.
+    """
+    if task.config.process_docs is None:
+        return
+    import datasets
+
+    cached = task.eval_docs  # runs process_docs, or reads its cached output
+    caching = datasets.is_caching_enabled()
+    datasets.disable_caching()
+    try:
+        random.seed(TASK_SEED)
+        fresh = task.eval_docs
+    finally:
+        if caching:
+            datasets.enable_caching()
+
+    def dump(docs) -> str:  # as text, so that NaN equals NaN
+        return json.dumps(list(docs), default=str)
+
+    if dump(cached) != dump(fresh):
+        files = ", ".join(f["filename"] for f in getattr(cached, "cache_files", []))
+        raise PinMismatch(
+            f"{name} documents: the cached ones weren't made with seed {TASK_SEED} "
+            f"(e.g. shuffled options). Delete the cache and rerun: {files}"
+        )
+
+
 def verify_task(pin: TaskPin, task_manager) -> None:
     """Check the task lm-eval will actually run matches `pin`."""
+    # Loading runs process_docs, and datasets caches the result for simple_evaluate to reuse:
+    # seed first, or a random process_docs (see verify_docs) differs from run to run.
+    random.seed(TASK_SEED)
     if hasattr(task_manager, "load"):
         task = task_manager.load([pin.name])["tasks"][pin.name]
     else:
@@ -121,6 +161,7 @@ def verify_task(pin: TaskPin, task_manager) -> None:
 
         task = get_task_dict([pin.name], task_manager)[pin.name]
     cfg = task.config
+    verify_docs(pin.name, task)
 
     check(f"{pin.name} yaml_version", str((cfg.metadata or {}).get("version")), pin.yaml_version)
     check(f"{pin.name} dataset_repo", cfg.dataset_path, pin.dataset_repo)
