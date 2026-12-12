@@ -1,6 +1,7 @@
 """Tests for the pinned harness (no GPU or lm-eval needed)."""
 
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 
@@ -18,7 +19,15 @@ from cabench.harness.pins import (
     is_full_sha,
     load_config,
 )
-from cabench.harness.verify import PinMismatch, check, git, sha256_file, verify_harness
+from cabench.harness.verify import (
+    PinMismatch,
+    check,
+    git,
+    local_model_id,
+    sha256_file,
+    verify_harness,
+    verify_local_model,
+)
 
 SHA = "a" * 40
 LOCK_SHA256 = "b" * 64
@@ -254,6 +263,85 @@ def test_verify_harness_refuses_empty_pins(repo, tmp_path):
     empty = HarnessPin(lm_eval_repo="x", lm_eval_sha=SHA, vllm_version="0.0.0")
     with pytest.raises(PinMismatch, match="lockfile_sha256"):
         verify_harness(empty, repo, tmp_path / "uv.lock", tmp_path / "img.sif")
+
+
+# ---------- local checkpoints ----------
+
+
+@pytest.fixture
+def checkpoint(tmp_path):
+    """A folder with the files a local checkpoint must have (not loadable weights)."""
+    d = tmp_path / "model"
+    d.mkdir()
+    for name in ("config.json", "tokenizer.json", "model.safetensors"):
+        (d / name).write_text(name)
+    return d
+
+
+def local_pin(path, sha=None):
+    return ModelPin(repo="finetune/x", sha=sha or local_model_id(path), path=path)
+
+
+def test_local_model_id_known_value(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"hello")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.bin").write_bytes(b"\x00\x01")
+    # Same value as cabench.ablation.model_id, which records it when a checkpoint is saved.
+    assert local_model_id(tmp_path) == "cf1abfdb412a3c71fde9223c66e9a08bdb66d7d4"
+
+
+def test_verify_local_model_accepts_matching_id(checkpoint):
+    pin = local_pin(checkpoint)
+    assert is_full_sha(pin.sha)
+    verify_local_model(pin)
+
+
+def test_verify_local_model_refuses_changed_weights(checkpoint):
+    pin = local_pin(checkpoint)
+    (checkpoint / "model.safetensors").write_text("other weights")
+    with pytest.raises(PinMismatch, match="model id"):
+        verify_local_model(pin)
+
+
+@pytest.mark.parametrize(
+    "missing, match", [("config.json", "config.json"), ("tokenizer.json", "tokenizer")]
+)
+def test_verify_local_model_refuses_incomplete_folder(checkpoint, missing, match):
+    (checkpoint / missing).unlink()
+    with pytest.raises(PinMismatch, match=match):
+        verify_local_model(local_pin(checkpoint))
+
+
+def test_verify_local_model_refuses_adapter(checkpoint):
+    (checkpoint / "adapter_config.json").write_text("{}")
+    with pytest.raises(PinMismatch, match="PEFT adapter"):
+        verify_local_model(local_pin(checkpoint))
+
+
+def test_verify_local_model_refuses_missing_folder(tmp_path):
+    with pytest.raises(PinMismatch, match="not a folder"):
+        verify_local_model(local_pin(tmp_path / "gone", sha=SHA))
+
+
+def test_verify_local_model_refuses_path_lm_eval_cannot_parse(checkpoint):
+    bad = checkpoint.rename(checkpoint.with_name("lr=0.1"))
+    with pytest.raises(PinMismatch, match="','"):
+        verify_local_model(local_pin(bad))
+
+
+@pytest.mark.parametrize("backend", ["hf", "vllm"])
+def test_model_args_local_checkpoint_has_no_revision(checkpoint, backend):
+    harness = HarnessPin(**{**HARNESS.__dict__, "backend": backend})
+    args = run.build_model_args(local_pin(checkpoint), harness).split(",")
+    assert args == [f"pretrained={checkpoint}", "dtype=bfloat16"]
+
+
+def test_manifest_records_local_checkpoint(tmp_path, checkpoint):
+    pin = local_pin(checkpoint)
+    m = manifest.build_manifest(pin, load_config(write_config(tmp_path)))
+    out = manifest.write_manifest(m, tmp_path / "run")
+    saved = json.loads(out.read_text())["model"]
+    assert saved == {"repo": "finetune/x", "sha": pin.sha, "path": str(checkpoint)}
 
 
 # ---------- manifest ----------

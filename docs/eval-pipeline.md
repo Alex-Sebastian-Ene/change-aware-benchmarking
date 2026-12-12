@@ -351,7 +351,8 @@ pinned revisions into `HF_HOME`, so offline compute nodes can read them.
 The job script is `scripts/slurm/eval.sbatch`. It checks the sandbox comes from the pinned
 `.sif`, then runs `scripts/run_eval.py` inside the container with `--cleanenv`, offline HF
 settings, and the job's GPU. Inputs are passed with `sbatch --export`: `MODEL_REPO`,
-`MODEL_SHA`, `CONFIG` (path relative to the repo), and optionally `LIMIT` and `OUT`.
+`MODEL_SHA`, `CONFIG` (path relative to the repo), and optionally `LIMIT`, `OUT` and
+`MODEL_PATH` (a local checkpoint, see 5.4).
 
 ```bash
 mkdir -p /scratch/$USER/eval_logs
@@ -417,17 +418,50 @@ It prints `<repo>@<sha[:12]>: Submitted batch job <id>` for each model. Optional
 - extra `sbatch --export` variables, e.g. a smoke run of every model:
   `scripts/slurm/submit_all.sh <config> configs/models.csv LIMIT=20,OUT=/scratch/$USER/eval_smoke`
 
-It stops if the config doesn't exist or the CSV doesn't start with `repo,sha`, and skips blank
-lines. It doesn't check the shas: `run_eval.py` rejects one that isn't a full 40-character
-commit when the job starts.
+It stops if the config doesn't exist or the CSV doesn't start with `repo,sha` (or
+`repo,sha,path`, see 5.4), and skips blank lines. It doesn't check the shas: `run_eval.py`
+rejects one that isn't a full 40-character commit when the job starts.
 
 Run Part 4 for each model on the login node first.
 
-### 5.4 Output
+### 5.4 Local checkpoints
+
+To evaluate a model saved on disk (a fine-tuning checkpoint or an ablated copy), also pass
+`MODEL_PATH`, and give the other two inputs these meanings:
+
+| Input | Value |
+|---|---|
+| `MODEL_PATH` | absolute path of the model folder, the one containing `config.json` |
+| `MODEL_REPO` | the name its rows get as `model_id` in the matrix, e.g. `finetune/<run>-step50` |
+| `MODEL_SHA` | its model id, a 40-character hash of every file in the folder, stored as `model_revision` |
+
+The fine-tuning and ablation scripts write all three to `lineage.csv` (as `path`, `model_repo`
+and `model_id`). For any other folder, get the id with:
+
+```bash
+uv run python -c "from cabench.harness.verify import local_model_id; print(local_model_id('<folder>'))"
+```
+
+Then submit as usual:
+
+```bash
+sbatch --export=ALL,MODEL_REPO=finetune/<name>,MODEL_SHA=<model id>,MODEL_PATH=<folder>,CONFIG=configs/harness/<config>.yaml \
+  scripts/slurm/eval.sbatch
+```
+
+The job hashes the folder first and stops if it doesn't match `MODEL_SHA`, so a checkpoint that
+was overwritten or only half saved is never scored. For many checkpoints, use a CSV with the
+header `repo,sha,path` with `submit_all.sh`; Hub models in it leave `path` empty. For the
+pre-flight check (5.1), add `--model-path <folder>`.
+
+The folder must hold a whole model with its tokenizer. Merge a LoRA/PEFT adapter into its base
+model first. Part 4 isn't needed for the model, but the task's dataset must already be cached.
+
+### 5.5 Output
 
 ```
 $OUT/<config_id[:12]>/<model_sha[:12]>/<UTC time>/
-    manifest.json                  config_id, run_id, model, all pins, versions, limit, runtime
+    manifest.json                  config_id, run_id, model (and local path), all pins, versions, limit, runtime
     <task>/results.json            aggregate scores
     <task>/samples.jsonl           one line per question
 ```
@@ -509,6 +543,8 @@ multiple-choice tasks) and judges the result.
 | `PinMismatch: lm_eval is imported from …` | `lm_eval` loaded from somewhere other than the checkout | Reinstall with `pip install -e $FORK` in the venv; deactivate conda |
 | `PinMismatch: transformers_version` | The venv or image has a different transformers | Make a new config with the printed version |
 | `NameError: name 'LLM' is not defined` | A `backend: vllm` config (see Known issues) | Use an `hf` config |
+| `PinMismatch: local checkpoint … model id` | The folder changed after its id was computed, or the wrong id was passed | Check it's the right folder; if the change was intended, recompute the id (5.4) |
+| `PinMismatch: … is a PEFT adapter` | The folder holds only adapter weights | Merge it into its base model and save the whole model |
 | `ConfigError: … does not match its contents` | The config was edited | Restore it, or save the change under its new hashed name |
 | `sandbox is from …, config pins …` | Sandbox built from a different `.sif` | Rebuild the sandbox (1.5) |
 | Login-node job ends without finishing | Login nodes stop heavy CPU work | Run heavy steps as Slurm jobs |
