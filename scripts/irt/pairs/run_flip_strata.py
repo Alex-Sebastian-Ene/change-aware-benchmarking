@@ -2,7 +2,7 @@
 
 Uniform `random + paired` and `random + corrected parent model` are computed exactly as in
 run_pairs.evaluate_pair (same orders, same fits), next to the flip-strata versions; the V-optimal
-and IRT-gap methods are not rerun. run_stopping.py and run_liu_zhang.py import this module for
+and IRT-gap methods are not rerun. run_stopping_wor.py and run_liu_zhang.py import this module for
 its pairs, folds and maps (importing it builds them; it fits nothing), and run_liu_zhang.py also
 for `evaluate_pair` and `save`.
 

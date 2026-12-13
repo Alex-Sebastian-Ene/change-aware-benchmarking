@@ -1,18 +1,15 @@
 """Read-out of run_intervals_round2.py's methods against run_intervals.py's, same rules.
 
 Reads `results/irt/pairs/efficbench_mmlu_<mode>_intervals/` and `..._intervals2/` (from
-run_intervals.py and run_intervals_round2.py), and, when present,
-`..._intervals2_saved/new_methods.csv` (from `run_intervals_round2.py <mode> --saved`). Prints
+run_intervals.py and run_intervals_round2.py) and checks the second against the first. Prints
 to stdout.
 
-    uv run --group irt python scripts/irt/pairs/readout_intervals_round2.py <mode> [saved]
+    uv run --group irt python scripts/irt/pairs/readout_intervals_round2.py <mode>
 
 with <mode> one of extended, ownruns, testbed.
 
-saved: run_intervals.py's predictions plus the --saved post-processing.
-Otherwise reads *_intervals2 and checks it against *_intervals and, when the file is there,
-against the saved version. The logged run's folders also hold `MBAT, per-root regression`,
-which equals `MBAT, no regression` on every row (decision log, 5 Dec); it is left out here.
+The logged run's folders also hold `MBAT, per-root regression`, which equals `MBAT, no
+regression` on every row (decision log, 5 Dec); it is left out here.
 """
 
 import sys
@@ -23,11 +20,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import judging  # noqa: E402
-from locations import PAIRS, run_folder  # noqa: E402
+from locations import PAIRS  # noqa: E402
 
 MODE = sys.argv[1]
-FROM_SAVED = len(sys.argv) > 2 and sys.argv[2] == "saved"
-SAVED = run_folder(MODE, "_intervals2_saved") / "new_methods.csv"
 OLD, NEW = PAIRS / f"efficbench_mmlu_{MODE}_intervals", PAIRS / f"efficbench_mmlu_{MODE}_intervals2"
 K, DELTA, PAIRED = 100, 0.01, "random + paired"
 NEW_METHODS = [
@@ -47,39 +42,25 @@ COLS = ["pred_score", "low_80", "high_80", "low_95", "high_95"]
 pd.set_option("display.width", 250, "display.max_columns", 40, "display.max_colwidth", 60)
 
 old = pd.read_csv(OLD / "predictions.csv", low_memory=False)
-saved = pd.read_csv(SAVED, low_memory=False) if FROM_SAVED or SAVED.exists() else None
-if FROM_SAVED:
-    records = pd.concat([old, saved[saved.method.isin(NEW_METHODS)]], ignore_index=True)
-    print(f"##### {MODE} (SAVED-MODE DRAFT: run_intervals + post-processing)")
-else:
-    records = pd.read_csv(NEW / "predictions.csv", low_memory=False)
-    print(f"##### {MODE}: {NEW.name}")
-    keys = ["split", "model_id", "parent", "method", "k", "seed"]
-    a = records[records.method.isin(old.method.unique())].set_index(keys).sort_index()
-    b = old.set_index(keys).sort_index()
-    same_rows = a.index.equals(b.index)
-    diff = np.nanmax(np.abs(a[COLS].to_numpy() - b[COLS].to_numpy())) if same_rows else np.nan
-    nan_same = same_rows and (a[COLS].isna().to_numpy() == b[COLS].isna().to_numpy()).all()
-    print(
-        f"run_intervals methods ({old.method.nunique()}): same rows {same_rows}, largest "
-        f"difference in estimate or interval {diff:.2e}, same NaN pattern {nan_same}"
-    )
-    s_old, s_new = pd.read_csv(OLD / "summary.csv"), pd.read_csv(NEW / "summary.csv")
-    both = s_old.merge(s_new, on=["kind", "method", "k"], suffixes=("_old", "_new"))
-    worst = max(
-        (both[f"{c}_old"] - both[f"{c}_new"]).abs().max()
-        for c in ("signed_error", "abs_error", "coverage_80", "coverage_95", "width_95")
-    )
-    print(f"summary.csv: {both.method.nunique()} methods matched, largest difference {worst:.2e}")
-    if saved is None:
-        print(f"new methods vs --saved post-processing: skipped ({SAVED} not found)")
-    else:
-        c = records[records.method.isin(NEW_METHODS)].set_index(keys).sort_index()
-        d = saved[saved.method.isin(NEW_METHODS)].set_index(keys).sort_index()
-        print(
-            f"new methods vs --saved post-processing: same rows {c.index.equals(d.index)}, largest "
-            f"difference {np.nanmax(np.abs(c[COLS].to_numpy() - d[COLS].to_numpy())):.2e}"
-        )
+records = pd.read_csv(NEW / "predictions.csv", low_memory=False)
+print(f"##### {MODE}: {NEW.name}")
+keys = ["split", "model_id", "parent", "method", "k", "seed"]
+a = records[records.method.isin(old.method.unique())].set_index(keys).sort_index()
+b = old.set_index(keys).sort_index()
+same_rows = a.index.equals(b.index)
+diff = np.nanmax(np.abs(a[COLS].to_numpy() - b[COLS].to_numpy())) if same_rows else np.nan
+nan_same = same_rows and (a[COLS].isna().to_numpy() == b[COLS].isna().to_numpy()).all()
+print(
+    f"run_intervals methods ({old.method.nunique()}): same rows {same_rows}, largest "
+    f"difference in estimate or interval {diff:.2e}, same NaN pattern {nan_same}"
+)
+s_old, s_new = pd.read_csv(OLD / "summary.csv"), pd.read_csv(NEW / "summary.csv")
+both = s_old.merge(s_new, on=["kind", "method", "k"], suffixes=("_old", "_new"))
+worst = max(
+    (both[f"{c}_old"] - both[f"{c}_new"]).abs().max()
+    for c in ("signed_error", "abs_error", "coverage_80", "coverage_95", "width_95")
+)
+print(f"summary.csv: {both.method.nunique()} methods matched, largest difference {worst:.2e}")
 
 pairs = pd.read_csv(OLD / "pairs.csv")
 records = records.merge(
