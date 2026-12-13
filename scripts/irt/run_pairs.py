@@ -87,18 +87,66 @@ def conformal_intervals(records, method=VOPTIMAL):
     The half-width for a fold is a quantile of the method's errors on the other folds,
     which are all out-of-sample. Coverage holds on average over fine-tunes like these,
     not for each one, and every pair gets the same width at a given k.
+
+    The pool is weighted by model. Each calibration model carries total weight 1, spread
+    evenly over its non-missing errors, and the test point carries weight 1. The half-width
+    is the smallest error whose cumulative weight reaches level x (M + 1) / 100, with M the
+    number of calibration models, and is infinite if none does. A model whose error is the
+    same for every seed (an adaptive design such as V-optimal picks the same questions each
+    time) gives one score, its mean, since its seeds are copies of one draw; then this is
+    the usual rank rule on one score per pair. A model whose error varies by seed (random
+    questions) spreads its weight over its draws, which keeps the noise of a single draw
+    that a mean over seeds would drop. A seed that ties with another is not merged, and a
+    missing error is left out (a model with no error contributes nothing).
+
+    With every calibration model seed-constant this is split conformal on exchangeable
+    pairs, with coverage at least the level. With errors that vary by seed it is the CDF
+    pooling of Dunn, Wasserman & Ramdas (JASA 2023, arXiv 1809.07441, Sections 3.2 and 4.1),
+    with the test point counted as one more model: their Theorems 4 and 7 give coverage
+    tending to the level as the number of calibration models grows, for continuous scores,
+    and no finite-sample bound.
     """
     rows = records[records.method == method]
-    errors = rows.groupby(["k", "split", "model_id"]).abs_error.mean()
+    errors = rows.set_index(["k", "split", "model_id"]).abs_error.dropna()
+    by_model = errors.groupby(level=["k", "split", "model_id"])
+    constant = by_model.nunique() == 1
+    varying = ~constant.reindex(errors.index).to_numpy()
+    pool = pd.concat(
+        [
+            by_model.mean()[constant].to_frame("score").assign(n=1),
+            errors[varying]
+            .to_frame("score")
+            .assign(n=by_model.transform("count").to_numpy()[varying]),
+        ]
+    ).reset_index()
     for (k, split), index in rows.groupby(["k", "split"]).groups.items():
-        calibration = np.sort(errors.loc[k].drop(split, level="split").to_numpy())
+        calibration = pool[(pool.k == k) & (pool.split != split)]
         estimate = records.loc[index, "pred_score"]
         for level in LEVELS:
-            rank = int(np.ceil((len(calibration) + 1) * level / 100))
-            half_width = calibration[rank - 1] if rank <= len(calibration) else np.inf
+            half_width = weighted_conformal_quantile(
+                calibration.score.to_numpy(), calibration.n.to_numpy(), level
+            )
             records.loc[index, f"low_{level}"] = estimate - half_width
             records.loc[index, f"high_{level}"] = estimate + half_width
     return records
+
+
+def weighted_conformal_quantile(scores, n, level):
+    """Smallest score whose cumulative weight reaches level x (M + 1) / 100, inf if none.
+
+    A score from a model with n_j scores weighs 1 / n_j, so each model weighs 1 and M is the
+    number of models. Integer arithmetic (weights scaled by the lcm of the n_j) keeps the
+    comparison exact; with every n_j = 1 this is the ceil((M + 1) level / 100)-th smallest.
+    """
+    n = np.asarray(n, dtype=np.int64)
+    if len(n) == 0:
+        return np.inf
+    scale = np.lcm.reduce(np.unique(n))
+    order = np.argsort(scores, kind="stable")
+    cumulative = np.cumsum(scale // n[order]) * 100
+    n_models = int(cumulative[-1] // (100 * scale))  # each model's scores add up to scale
+    position = np.searchsorted(cumulative, level * (n_models + 1) * scale)
+    return np.asarray(scores)[order][position] if position < len(n) else np.inf
 
 
 def make_folds(pairs, n_folds=N_FOLDS, seed=FOLD_SEED):
