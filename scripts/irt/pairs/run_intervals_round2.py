@@ -5,29 +5,22 @@ Runs run_intervals.py (all twelve methods, unchanged) and adds two methods in th
 needs other folds. A per-root regression is not run: folds hold out whole lineage roots, so it
 never has training pairs and always equals `MBAT, no regression`.
 
-Inputs: as run_intervals.py; `--saved` reads `efficbench_mmlu_<mode>_intervals/predictions.csv`.
+Inputs: as run_intervals.py.
 Writes: `results/irt/pairs/efficbench_mmlu_<mode>_intervals2/` (`run_pairs.run`'s files);
-`--smoke` writes `..._intervals2_smoke/`; `--saved` writes only the two new methods' rows to
-`results/irt/pairs/efficbench_mmlu_<mode>_intervals2_saved/new_methods.csv`.
+`--smoke` writes `..._intervals2_smoke/`.
 Overrides: run_intervals.py's overrides of run_pairs, and `run_pairs.conformal_intervals` again
 (this module's version runs run_intervals' steps, then the two new ones).
 
-    uv run --group irt python scripts/irt/pairs/run_intervals_round2.py <mode> [--smoke|--saved]
+    uv run --group irt python scripts/irt/pairs/run_intervals_round2.py <mode> [--smoke]
 
 with <mode> one of extended, ownruns, testbed.
-
---saved post-processes run_intervals.py's predictions.csv instead (no IRT fit): the new methods
-only use columns that run stores, so this checks the code and should match the full run exactly.
 """
-
-import sys
 
 import numpy as np
 import pandas as pd
 import run_intervals as ip  # parses argv, patches run_pairs
 
-rp, op = ip.rp, ip.op
-SAVED = "--saved" in sys.argv
+rp = ip.rp
 DRIFT_KIND = "V-optimal + drift 25 by kind"
 MBAT_KIND = "MBAT, within-kind regression"
 
@@ -93,15 +86,7 @@ rp.conformal_intervals = conformal_intervals
 
 
 def main():
-    if not SAVED:
-        ip.main("_intervals2")
-        return
-    source = op.run_folder(op.MODE, "_intervals") / "predictions.csv"
-    records = new_steps(add_copies(pd.read_csv(source, low_memory=False)))
-    target = op.run_folder(op.MODE, "_intervals2_saved") / "new_methods.csv"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    records[records.method.isin([DRIFT_KIND, MBAT_KIND])].to_csv(target, index=False)
-    print(f"Saved to {target}")
+    ip.main("_intervals2")
 
 
 if __name__ == "__main__":

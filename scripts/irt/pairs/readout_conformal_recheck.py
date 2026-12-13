@@ -20,8 +20,8 @@ Inputs: `results/irt/pairs/efficbench_mmlu_<mode>_intervals2/predictions.csv` (t
 methods; the first four have the same rows in `efficbench_mmlu_<mode>` and `_intervals`) and
 `results/irt/pairs/efficbench_mmlu_<mode>_zhang/predictions.csv` (the ridge). Prints to stdout.
 The ridge's intervals checked here are those in `_zhang/`. `run_pairs.conformal_intervals`
-itself uses a model-weighted pool (`_zhang_v3/`, from rebuild_zhang.py), which gives every
-seed-constant method the same intervals.
+itself uses a model-weighted pool (`_zhang_v3/`), which gives every seed-constant method the
+same intervals.
 
     uv run --group irt python scripts/irt/pairs/readout_conformal_recheck.py <mode> [population]
 

@@ -20,9 +20,8 @@ run_pairs.evaluate_pair (same orders) to check against *_intervals. Next to them
 Inputs: as run_flip_strata.py (the answer matrix, pairs, folds and flip maps).
 Writes: `results/irt/pairs/efficbench_mmlu_<mode>_flips2/` (uniform + Liu) and `..._zhang_v3/`
 (uniform + Zhang), each with `pairs.csv`, `predictions.csv`, `heldout_losses.csv` and
-`summary.csv`; `--smoke` adds `_smoke` to both names. `..._zhang/` has the same
-predictions with one mean per model in the ridge's conformal pool; rebuild_zhang.py makes
-`_zhang_v2/` (per-row pool) and `_zhang_v3/` (model-weighted pool) from it without a refit.
+`summary.csv`; `--smoke` adds `_smoke` to both names. `..._zhang/` and `_zhang_v2/` have the
+same predictions with the ridge calibrated on one mean per model and on every row's error.
 Overrides: `run_pairs.evaluate_pair` is replaced by this module's `evaluate_pair`; the ridge's
 interval is `run_pairs.conformal_intervals(records, method=RIDGE)`.
 

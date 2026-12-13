@@ -1,9 +1,8 @@
-"""Read-out of run_stopping.py (sequential stopping, with replacement), per dataset, design
-and band.
+"""Read-out of the with-replacement stopping run, per dataset, design and band.
 
-Reads `results/irt/pairs/efficbench_mmlu_<mode>_stopping/stopping.csv` (from run_stopping.py).
-Prints to stdout. The main rule's tables come from readout_stopping_wor.py; this one gives
-the with-replacement tables.
+Reads `results/irt/pairs/efficbench_mmlu_<mode>_stopping/stopping.csv`. Prints to stdout. The
+main rule's tables come from readout_stopping_wor.py; this one gives the with-replacement
+tables.
 
     uv run --group irt python scripts/irt/pairs/readout_stopping.py extended|ownruns|testbed
 """

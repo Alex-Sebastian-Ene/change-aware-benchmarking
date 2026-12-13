@@ -3,8 +3,9 @@ design and band.
 
 Reads `results/irt/pairs/efficbench_mmlu_<mode>_stopping2/` (`stopping.csv`, `widths.csv`,
 `power.csv`; from run_stopping_wor.py), and `..._intervals/` and `..._stopping/` for the checks
-against the fixed-k normal intervals and run_stopping.py's flip-strata rows. Prints to stdout: the
-decision table, the by-band table, the price of anytime validity and the equal-power cost.
+against the fixed-k normal intervals and the with-replacement run's flip-strata rows. Prints to
+stdout: the decision table, the by-band table, the price of anytime validity and the equal-power
+cost.
 
     uv run --group irt python scripts/irt/pairs/readout_stopping_wor.py extended|ownruns|testbed
 """
@@ -46,7 +47,7 @@ pd.set_option("display.width", 250, "display.max_columns", 60, "display.max_colw
 
 r = judging.read_stopping(OUT, MODE)
 
-# checks: fixed-k normal = random + paired; flip-strata rows = run_stopping.py's
+# checks: fixed-k normal = random + paired; flip-strata rows = the _stopping run's
 old = pd.read_csv(
     P / f"efficbench_mmlu_{MODE}_intervals/predictions.csv",
     low_memory=False,

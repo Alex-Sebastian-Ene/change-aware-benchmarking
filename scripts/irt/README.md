@@ -189,15 +189,13 @@ Prefix each command with `uv run --group irt python scripts/irt/pairs/`:
 | `efficbench_mmlu_<mode>_intervals/` | `run_intervals.py <mode>` | `readout_intervals.py <mode>`; `readout_intervals_testbed.py` (test bed, per base) |
 | `efficbench_mmlu_<mode>_intervals2/` | `run_intervals_round2.py <mode>` | `readout_intervals_round2.py <mode>` |
 | `efficbench_mmlu_<mode>_flips/` | `run_flip_strata.py <mode>` (maps from `flip_maps.py`) | `readout_flip_strata.py <mode>` |
-| `efficbench_mmlu_<mode>_stopping/` | `run_stopping.py <mode>` | `readout_stopping.py <mode>`, `readout_stopping_extra.py <mode>` |
 | `efficbench_mmlu_<mode>_stopping2/` | `run_stopping_wor.py <mode>` | `readout_stopping_wor.py <mode>` |
-| `efficbench_mmlu_<mode>_flips2/` and `_zhang_v3/` | `run_liu_zhang.py <mode>` (`_zhang_v3/` first made by `rebuild_zhang.py <mode>`) | `readout_liu_zhang.py <mode> liu\|zhang\|mdad` |
-| `efficbench_mmlu_<mode>_zhang_v2/` | the ridge with a per-row pool (decision log, 4 Dec) | none |
-| `efficbench_mmlu_<mode>_zhang/` | the ridge with one mean per model in the pool | `readout_ridge_conformal.py <mode>`, `readout_conformal_recheck.py <mode>` |
+| `efficbench_mmlu_<mode>_flips2/` and `_zhang_v3/` | `run_liu_zhang.py <mode>` | `readout_liu_zhang.py <mode> liu\|zhang\|mdad` |
 
-`run_intervals_round2.py <mode> --saved` recomputes its two methods from
-`run_intervals.py`'s predictions without a fit, into `efficbench_mmlu_<mode>_intervals2_saved/`. Its
-read-out then also checks the full run against it.
+Earlier runs whose code is no longer here (decision log, 5 Dec): `_stopping/` (with-replacement
+draws; read by `readout_stopping.py <mode>`), `_zhang/` and `_zhang_v2/` (the ridge calibrated on
+one mean per model and on every row; `_zhang/` is read by `readout_conformal_recheck.py <mode>`)
+and `_intervals2_saved/`.
 
 `readout_conformal_recheck.py <mode> [population]` reads `_intervals2/` and `_zhang/` and
 recomputes every conformal interval of the pair runs: V-optimal, scaled conformal, the MBAT
@@ -206,14 +204,10 @@ per-row pool. `population` (ownruns, testbed) adds a calibration within our fine
 and test-bed stages.
 
 `run_pairs.conformal_intervals` uses a model-weighted pool (`_zhang_v3/`; `_zhang/` has one
-mean per model and `_zhang_v2/` every row's error). Each calibration model weighs 1, spread over its non-missing errors, and
-the test point weighs 1. A model whose error is the same for every seed gives one score, its
-mean, so seed-constant methods keep the rank rule exactly. Of the methods that use it, only
-`random + ridge (Zhang)` varies by seed. `rebuild_zhang.py <mode>` applies the function to
-`_zhang/` without a fit and writes `_zhang_v3/`, where only the ridge's interval ends differ.
-It also checks that V-optimal recomputed in `efficbench_mmlu_<mode>/`, `_intervals/` and
-`_intervals2/` matches the saved intervals exactly. `_zhang/` keeps the per-model-mean intervals for
-the two read-outs that study them.
+mean per model and `_zhang_v2/` every row's error). Each calibration model weighs 1, spread
+over its non-missing errors, and the test point weighs 1. A model whose error is the same for
+every seed gives one score, its mean, so seed-constant methods keep the rank rule exactly. Of
+the methods that use it, only `random + ridge (Zhang)` varies by seed.
 
 The power checks fit nothing and print only:
 
@@ -226,9 +220,6 @@ The power checks fit nothing and print only:
 | `power_flip_strata_finetunes.py` | test bed and fine-tunes | test-bed flip strata used on our fine-tunes |
 | `power_flip_strata_efficbench.py` | efficbench matrix, `extended_intervals/pairs.csv` | flip strata on efficbench pairs |
 | `power_subject_test.py` | test bed | per-subject drop test against the overall test |
-
-`fetch_parents_windows.py` runs `efficbench_parents.py` on Windows, where file names cannot
-contain `|`. It downloads, so run it with `uv run --group matrix`.
 
 ## Use a teammate's fitted model
 
