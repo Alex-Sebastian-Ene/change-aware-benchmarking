@@ -1,4 +1,5 @@
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -187,6 +188,189 @@ def test_conformal_intervals_cover_at_the_stated_rate():
     for level in (80, 95):
         covered = records.true_score.between(records[f"low_{level}"], records[f"high_{level}"])
         assert abs(covered.mean() - level / 100) < 0.04
+
+
+def _seed_records(errors_by_k, method):
+    """One row per k, model and seed; errors_by_k[k][m, s] is model m's absolute error at seed s."""
+    frames = []
+    for k, errors in errors_by_k.items():
+        n_models, n_seeds = errors.shape
+        model = np.repeat(np.arange(n_models), n_seeds)
+        frames.append(
+            pd.DataFrame(
+                {
+                    "method": method,
+                    "k": k,
+                    "split": model % 5,
+                    "model_id": model,
+                    "seed": np.tile(np.arange(n_seeds), n_models),
+                    "pred_score": np.linspace(-0.05, 0.05, len(model)),
+                    "abs_error": errors.ravel(),
+                }
+            )
+        )
+    return pd.concat(frames, ignore_index=True)
+
+
+def _intervals_from_pool(records, pool_of):
+    """Split conformal with the calibration scores pool_of(other folds' rows at this k)."""
+    out = records.copy()
+    for (k, split), rows in records.groupby(["k", "split"]):
+        pool = np.sort(np.asarray(pool_of(records[(records.k == k) & (records.split != split)])))
+        for level in (80, 95):
+            rank = int(np.ceil((len(pool) + 1) * level / 100))
+            half_width = pool[rank - 1] if rank <= len(pool) else np.inf
+            out.loc[rows.index, f"low_{level}"] = rows.pred_score - half_width
+            out.loc[rows.index, f"high_{level}"] = rows.pred_score + half_width
+    return out
+
+
+def _per_model_mean(rows):
+    """The `_zhang/` pool: one mean per model over its seeds."""
+    return rows.groupby(["k", "split", "model_id"]).abs_error.mean()
+
+
+def _every_row(rows):
+    return rows.abs_error
+
+
+def _ends(records):
+    return records[["low_80", "high_80", "low_95", "high_95"]].to_numpy()
+
+
+def _all_equal(errors):
+    return (errors == errors[0]).all()
+
+
+def _model_weighted_half_width(rows, level, collapse):
+    """Reference rule in exact fractions: each model weighs 1, spread over its non-missing errors
+    (one score, their mean, when collapse(errors)); the test point weighs 1."""
+    scores = []
+    for _, g in rows.groupby(["k", "split", "model_id"]):
+        errors = g.abs_error.dropna().to_numpy()
+        if len(errors) == 0:
+            continue
+        if collapse(errors):
+            scores.append((g.abs_error.mean(), Fraction(1)))
+        else:
+            scores.extend((e, Fraction(1, len(errors))) for e in errors)
+    need = Fraction(level, 100) * (sum(w for _, w in scores) + 1)
+    total = Fraction(0)
+    for score, weight in sorted(scores):
+        total += weight
+        if total >= need:
+            return score
+    return np.inf
+
+
+def _intervals_by_rule(records, collapse=_all_equal):
+    out = records.copy()
+    for (k, split), rows in records.groupby(["k", "split"]):
+        other = records[(records.k == k) & (records.split != split)]
+        for level in (80, 95):
+            half_width = _model_weighted_half_width(other, level, collapse)
+            out.loc[rows.index, f"low_{level}"] = rows.pred_score - half_width
+            out.loc[rows.index, f"high_{level}"] = rows.pred_score + half_width
+    return out
+
+
+def _dyadic(rng, n_models, n_values):
+    """Different dyadic errors within each model: sums are exact, so a mean of equal values is the
+    value itself."""
+    draws = [rng.choice(np.arange(1, 400), n_values, replace=False) for _ in range(n_models)]
+    return np.stack(draws) / 4096
+
+
+def test_conformal_intervals_keep_the_per_model_mean_for_seed_constant_errors():
+    pytest.importorskip("torch")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/irt"))
+    from run_pairs import VOPTIMAL, conformal_intervals
+
+    rng = np.random.default_rng(5)
+    errors = {k: np.repeat(rng.gamma(2, 0.01, (60, 1)), 20, axis=1) for k in (50, 100)}
+    records = _seed_records(errors, VOPTIMAL)
+    new = conformal_intervals(records.copy())
+    np.testing.assert_array_equal(_ends(new), _ends(_intervals_from_pool(records, _per_model_mean)))
+
+
+def test_conformal_intervals_weight_each_model_once_when_errors_vary_by_seed():
+    pytest.importorskip("torch")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/irt"))
+    from run_pairs import conformal_intervals
+
+    rng = np.random.default_rng(6)
+    errors = {k: rng.gamma(2, 0.01, (60, 20)) for k in (50, 100)}
+    records = _seed_records(errors, "random + ridge (Zhang)")
+    new = conformal_intervals(records.copy(), method="random + ridge (Zhang)")
+    np.testing.assert_array_equal(_ends(new), _ends(_intervals_by_rule(records)))
+    width = new.high_95 - new.low_95
+    # seed means are tighter than single draws, so the per-model-mean pool is narrower
+    old = _intervals_from_pool(records, _per_model_mean)
+    assert (width > old.high_95 - old.low_95).all()
+    # the test point counts as a whole model, not one row: at least as wide as the per-row pool
+    per_row = _intervals_from_pool(records, _every_row)
+    assert (width >= per_row.high_95 - per_row.low_95).all()
+    assert (width > per_row.high_95 - per_row.low_95).any()
+
+
+def test_conformal_intervals_mixed_pool_weighs_models_equally():
+    pytest.importorskip("torch")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/irt"))
+    from run_pairs import VOPTIMAL, conformal_intervals
+
+    rng = np.random.default_rng(7)
+    errors = {}
+    for k in (50, 100):
+        constant = np.repeat(_dyadic(rng, 40, 1), 4, axis=1)
+        varying = _dyadic(rng, 40, 4)
+        tied = np.repeat(_dyadic(rng, 10, 2), 2, axis=1)  # seeds [a, a, b, b]: ties, not all equal
+        errors[k] = rng.permutation(np.concatenate([constant, varying, tied]))
+    records = _seed_records(errors, VOPTIMAL)
+    other = records.assign(method="random + paired", low_80=-1.0, high_80=1.0)
+    new = conformal_intervals(pd.concat([records, other], ignore_index=True))
+
+    mine = new[new.method == VOPTIMAL].reset_index(drop=True)
+    np.testing.assert_array_equal(_ends(mine), _ends(_intervals_by_rule(records)))
+    alternatives = [
+        _intervals_from_pool(records, _every_row),  # unweighted: a varying model counts 4 times
+        _intervals_from_pool(records, _per_model_mean),
+        _intervals_by_rule(records, collapse=lambda e: len(set(e)) < len(e)),  # ties merged
+    ]
+    for alternative in alternatives:
+        assert not np.array_equal(_ends(mine), _ends(alternative))
+    untouched = new[new.method == "random + paired"]
+    assert (untouched.low_80 == -1.0).all() and (untouched.high_80 == 1.0).all()
+    assert untouched.low_95.isna().all()
+
+
+def test_conformal_intervals_leave_out_missing_errors():
+    pytest.importorskip("torch")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/irt"))
+    from run_pairs import VOPTIMAL, conformal_intervals
+
+    rng = np.random.default_rng(8)
+    # seed-constant models with missing seeds: still one score each, the old per-model mean
+    errors = {k: np.repeat(rng.gamma(2, 0.01, (60, 1)), 20, axis=1) for k in (50, 100)}
+    for e in errors.values():
+        e[0, [1, 2]] = e[7, 19] = np.nan
+    records = _seed_records(errors, VOPTIMAL)
+    new = conformal_intervals(records.copy())
+    np.testing.assert_array_equal(_ends(new), _ends(_intervals_from_pool(records, _per_model_mean)))
+    assert np.isfinite(_ends(new)).all()
+
+    # varying models with missing seeds, and one model with no error at all
+    errors = {k: _dyadic(rng, 60, 20) for k in (50, 100)}
+    for e in errors.values():
+        e[0, :3] = e[11, 5] = np.nan
+        e[2] = np.nan
+    records = _seed_records(errors, VOPTIMAL)
+    new = conformal_intervals(records.copy())
+    np.testing.assert_array_equal(_ends(new), _ends(_intervals_by_rule(records)))
+    assert np.isfinite(_ends(new)).all()
+    # the model with no error contributes nothing to the other models' intervals
+    without = conformal_intervals(records[records.model_id != 2].copy())
+    kept = new[new.model_id != 2]
+    np.testing.assert_array_equal(_ends(kept), _ends(without))
 
 
 def test_lineage_groups_join_links_shared_bases_and_families():
