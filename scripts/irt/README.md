@@ -221,6 +221,31 @@ The power checks fit nothing and print only:
 | `power_flip_strata_efficbench.py` | efficbench matrix, `extended_intervals/pairs.csv` | flip strata on efficbench pairs |
 | `power_subject_test.py` | test bed | per-subject drop test against the overall test |
 
+### MBAT inside the tracker
+
+`tracker_mbat.py` and `tracker_mbat_half.py` run `tracker.py` with its question design replaced
+by MBAT, the pair study's adaptive method (`pairs/run_intervals.py`): a prior centred on the
+parent's ability and V-optimal questions chosen for each checkpoint from its own answers. They
+replace `tracker.estimated`, `tracker.learn` and `tracker.follow` when run and leave
+`tracker.py` as it is, so the bank regression, the learned correction and the look-back are the
+tracker's. They take `tracker.py`'s sources and options and write the same two parquet files.
+
+| Script | Questions per checkpoint | Unbiased check |
+|---|---|---|
+| `tracker_mbat.py` | k chosen by MBAT | none |
+| `tracker_mbat_half.py` | k // 2 chosen by MBAT, then k - k // 2 random, subject-stratified | from the random half |
+
+`paired=1` takes MBAT's change as its prediction for the checkpoint minus its prediction for
+the parent on the unasked questions, so the parent's misfit to the item model cancels. The
+version that came closest to the tracker's own design is the half design with `paired=1`:
+
+```bash
+uv run --group irt python scripts/irt/tracker_mbat_half.py team_pro ks=100,200,500 seeds=3 paired=1 name=team_pro_mbathalfpaired
+```
+
+Choosing the questions is spread over the available CPUs with forked processes, so on Windows
+it runs in one process.
+
 ## Use a teammate's fitted model
 
 Selection is independent of the fitting backend. `cabench.design` uses only NumPy and SciPy;
