@@ -410,6 +410,25 @@ the findings): medicine against the exam format over training, MMLU-Pro and MMLU
 MedMCQA by specialty, exam against training format, the maths run, the ablation doses and the
 scoring checks. A run that isn't scored yet says so in its panel.
 
+**Confidence per answer.** Every score file keeps each option's log-likelihood (`ll`), so
+`confidence.py` turns them into the model's confidence in each answer without touching a GPU
+(`src/cabench/confidence.py`): the probability of the picked and of the right option after
+renormalising over the options, the margin to the runner-up, the entropy, the Brier score and
+the share of probability that went to the options at all. It writes one row per model, set,
+format and question (`answers.parquet`) and per model, set and format the accuracy, mean
+confidence and expected calibration error over 10 bins (`summary.csv`). It also reads the
+ablation test bed's `<model>/<set>.parquet`. Use the exam format: in the training format a
+softmax over whole-answer log-likelihoods is nearly always sure of something (ECE about 0.3).
+On 4 Dec 2026 our 47 models (353 files, 1.6M answers) took 15 s and 0.4 GB on one CPU, and
+the test bed's 802 (19.5M answers) 1:48 and 0.19 GB. Load the Python module in the job, or
+pyarrow fails on the compute nodes for want of `libssl.so.3`.
+
+```bash
+sbatch -N 1 -A student -p amd_student -c 1 --mem=2G -t 00:20:00 -J confidence \
+  --wrap "module load python/3.12.6; PYTHONPATH=src ~/venvs/ablation-venv/bin/python \
+  scripts/finetune/confidence.py --scores /scratch/$USER/evals --out /scratch/$USER/evals/confidence"
+```
+
 **Same GPU type, same questions.** bf16 rounding decides near-tied answers. On the 0.5B and
 1.5B bases, scoring 500 MMLU-Pro questions with and without reusing the worked examples'
 computation gave different answers to 11% and 6% of them, while the accuracy matched the
