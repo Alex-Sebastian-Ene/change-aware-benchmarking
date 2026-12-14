@@ -429,6 +429,63 @@ sbatch -N 1 -A student -p amd_student -c 1 --mem=2G -t 00:20:00 -J confidence \
   scripts/finetune/confidence.py --scores /scratch/$USER/evals --out /scratch/$USER/evals/confidence"
 ```
 
+**Which questions get forgotten.** `forgetting_structure.py` (`src/cabench/forgetting.py`)
+repeats Jin and Ren's (2025) two analyses on our models. A family is the models made from
+one base, as a matrix of models by the questions the base got right. It is filled with flips
+(right to wrong), drops in log p(right option) (their loss increase), or drops in the
+log-odds of the right option over the best wrong one (`margin`: a question flips when its
+drop exceeds the base's margin). First, how much variance an additive model (how much a
+model forgets, plus how fragile a question is) and rank 1–5 fits explain, in sample, on 10%
+held-out entries, and on a copy with each row shuffled (what fitting noise alone gives).
+Second, forecasting a held-out model's flips from its answers to 10, 30 or 100 random seed
+questions, held out by author, ladder or run, scored by F1 and average precision against
+random, the base's own margin (no other models), question fragility (the other models'
+flip rates), low-rank factors and the most similar models.
+
+Results on 4 Dec 2026 (`results/forgetting/`; F1 at 30 seeds, the margin signal unless
+the source only has flips):
+
+| Family | Models | Rank-3 R², in sample / held out / shuffled | Random | Base margin | Fragility | Low-rank |
+|---|---|---|---|---|---|---|
+| Public Mistral-7B fine-tunes, MMLU (flips) | 24 | 0.49 / −0.15 / 0.23 | 0.14 | – | 0.52 | 0.51 |
+| Public Llama-2-13B fine-tunes, MMLU (flips) | 20 | 0.53 / −0.50 / 0.22 | 0.18 | – | 0.56 | 0.55 |
+| Test bed 1.5B ablations, MMLU | 600 | 0.61 / 0.60 / 0.30 | 0.20 | 0.49 | 0.50 | 0.53 |
+| Test bed 7B ablations, MMLU-Pro | 200 | 0.61 / 0.58 / 0.35 | 0.22 | 0.49 | 0.51 | 0.53 |
+| Our 1.5B checkpoints, MMLU (3 runs) | 15 | 0.92 / 0.87 / 0.48 | 0.10 | 0.40 | 0.57 | 0.59 |
+| Our checkpoints from the 1.5B test bed, MMLU | 15 | – | 0.10 | 0.42 | 0.47 | 0.50 |
+| Our 7B checkpoints from the 7B test bed, MMLU-Pro | 5 | – | 0.13 | 0.43 | 0.45 | 0.50 |
+
+- Forgetting is low-rank where there are enough models: on the test bed three factors
+  explain about 0.6 of the margin drops on held-out entries, against about 0.4 for the
+  additive model. For our checkpoints the three factors are largely the three runs. With
+  flips alone and 8–24 public fine-tunes, nothing beyond the additive model holds out.
+- For forecasting, most of the power is in which questions are fragile: on our models
+  question fragility reaches F1 0.44–0.59 with no seeds, and the base's margin alone
+  0.32–0.54. Low-rank forecasts beat fragility by 0–0.06 F1 from 30 seeds (0.11 on
+  PubMedQA) and by 0.01–0.13 from 100. The held-out health run gains most (MMLU F1 0.63 to
+  0.72 at 30 seeds), from its seed twin; the held-out maths run loses with factors from the
+  two health runs (0.45 to 0.37) but gains with the test bed's (0.43 to 0.48).
+- Ablations forecast fine-tuning: factors from the test bed's damaged copies predict our
+  fine-tunes' flips about as well as they predict other damaged copies.
+- Drops in log p(right option) forecast flips poorly, mostly worse than the base's margin
+  alone, because a flip depends on that margin; the margin signal fixes this.
+
+The test bed and our models ran as one CPU job, 19 min and 3.6 GB on 2 CPUs:
+
+```bash
+sbatch -N 1 -A student -p amd_student -c 2 --mem=5G -t 01:30:00 -J forgetting \
+  --wrap "module load python/3.12.6; PYTHONPATH=src ~/venvs/ablation-venv/bin/python \
+  scripts/finetune/forgetting_structure.py --out /scratch/$USER/forgetting/full \
+  --testbed /scratch/$USER/testbed/confidence/answers.parquet \
+  --excluded /scratch/$USER/testbed/package/excluded.csv \
+  --ours /scratch/$USER/evals/confidence/answers.parquet"
+```
+
+The public families ran locally in 11 s with `--efficbench data/processed/efficbench_mmlu
+--efficbench-parents data/processed/efficbench_mmlu_parents --lineage
+scripts/irt/efficbench_lineage.csv` (the parents and the lineage are on
+`feature/fine-tune-pairs`).
+
 **Same GPU type, same questions.** bf16 rounding decides near-tied answers. On the 0.5B and
 1.5B bases, scoring 500 MMLU-Pro questions with and without reusing the worked examples'
 computation gave different answers to 11% and 6% of them, while the accuracy matched the
