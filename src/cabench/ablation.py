@@ -260,7 +260,6 @@ def write_weights(base_dir, out_dir, tensors: dict, meta: dict,
     stays `.partial` until the saved weights have been read back and match.
     """
     import torch
-    from safetensors import safe_open
     from safetensors.torch import save_file
 
     base_dir, out_dir = Path(base_dir), Path(out_dir)
@@ -284,12 +283,20 @@ def write_weights(base_dir, out_dir, tensors: dict, meta: dict,
         save_file({n: tensors[n] for n, s in where.items() if s == shard}, model_out / shard,
                   metadata=metadata)
     for shard in shards:
-        with safe_open(model_out / shard, "pt") as f:
-            for name in f.keys():
-                if not torch.equal(f.get_tensor(name), tensors[name]):
-                    raise RuntimeError(f"{out_dir.name}: {name} reads back differently; left "
-                                       f"unfinished in {partial}")
+        _check_read_back(model_out / shard, tensors, out_dir, partial)
     return _finish(partial, out_dir, meta, record_name)
+
+
+def _check_read_back(path: Path, tensors: dict, out_dir: Path, partial: Path) -> None:
+    """Fail, leaving the folder `.partial`, unless every tensor in `path` equals `tensors`."""
+    import torch
+    from safetensors import safe_open
+
+    with safe_open(path, "pt") as f:
+        for name in f.keys():
+            if not torch.equal(f.get_tensor(name), tensors[name]):
+                raise RuntimeError(f"{out_dir.name}: {name} reads back differently; left "
+                                   f"unfinished in {partial}")
 
 
 def write_variant(base_dir, out_dir, layout: Layout, unit: str, unit_ids, meta: dict) -> dict:
