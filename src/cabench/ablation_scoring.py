@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from cabench.ablation import UNITS, Layout, param_name, unit_columns
+from cabench.finetune import device_map
 
 TARGETING_CSV = "configs/ablation/mmlu_pro_targeting.csv"  # relative to the repository root
 MMLU_PRO_REPO = "TIGER-Lab/MMLU-Pro"
@@ -111,13 +112,49 @@ def prepare_questions(tokenizer, docs: pd.DataFrame, fewshot: list[dict]) -> lis
     return out
 
 
-def load_model(model_dir, device: str, dtype: str = "bfloat16"):
-    """A causal LM in eval mode with its weights frozen (gradients flow to activations only)."""
-    import torch
-    from transformers import AutoModelForCausalLM
+def is_adapter(model_dir) -> bool:
+    """Whether a model folder holds a LoRA adapter (cabench.finetune.write_adapter)."""
+    return (Path(model_dir) / "adapter_config.json").exists()
 
-    model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=getattr(torch, dtype))
-    model.to(device).eval()
+
+def model_files_dir(model_dir) -> Path:
+    """The folder with a model's config and tokenizer: its own, or its base's for an adapter."""
+    import json
+
+    from cabench.ablation import base_snapshot
+
+    model_dir = Path(model_dir)
+    if not is_adapter(model_dir):
+        return model_dir
+    base = json.loads((model_dir / "base.json").read_text())
+    return base_snapshot(base["repo"], base["sha"])
+
+
+def load_model(model_dir, device: str, dtype: str = "bfloat16", gpus: int = 1):
+    """A causal LM in eval mode with its weights frozen (gradients flow to activations only).
+
+    For an adapter folder, the base model named in its base.json is loaded and the adapter
+    merged into it, so the result is an ordinary model in `dtype`, as the base would be.
+    With gpus > 1 the layers are split across that many GPUs as cabench.finetune.split_across
+    splits them, and inputs go to the first. The weights load straight onto their device,
+    so a 145 GB model needs no 145 GB of host memory.
+    """
+    import torch
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    files = model_files_dir(model_dir)
+    where = device
+    if gpus > 1:
+        with torch.device("meta"):
+            empty = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(files))
+        where = device_map(empty, gpus)
+    model = AutoModelForCausalLM.from_pretrained(files, dtype=getattr(torch, dtype),
+                                                 device_map=where)
+    if is_adapter(model_dir):
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, model_dir).merge_and_unload()
+    model.eval()
     model.requires_grad_(False)
     return model
 
