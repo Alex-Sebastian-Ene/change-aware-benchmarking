@@ -513,6 +513,40 @@ scripts/finetune/eval_jobs.sh status
 scripts/finetune/eval_jobs.sh resubmit
 ```
 
+**Publishing.** `publish_hf.py` puts the results and the models on the Hugging Face Hub, in
+private repositories until they are made public there. Run it on a login node after `hf auth
+login`, with the Python module loaded.
+- `data` stages, as they are, `eval_package.py`'s two folders, the test bed's package and
+  results, and the forgetting and confidence tables into one folder. Files are hard-linked, so
+  staging costs no space or file quota. It takes the Iridis paths, which name the account,
+  out of the JSON records. It also writes the dataset card: what each folder holds, the tables
+  the viewer shows, the source datasets at their revisions with their licences, and CC BY 4.0
+  for ours. The files give question ids, never question text. `--upload ORG/NAME` sends the
+  staged folder.
+- `models` makes one repository per finished run: every checkpoint on a branch named after its
+  step, and the last on `main` too. The card gives the base model's licence, how to load each
+  branch and the training settings. Qwen2.5-3B's and -72B's licences need their `LICENSE`
+  file and "Built with Qwen", and Qwen2.5-3B's is for research only. Without `--upload` it
+  prints the plan and the cards.
+
+On 6 Dec 2026 staging the 1 Dec package and the test bed took 13 s and 0.1 GB: 3,468 files,
+1.0 GB. The ten finished runs' checkpoints come to 222 GB, of which 4.2 GB are the 72B
+adapters.
+
+```bash
+module load python/3.12.6
+PYTHONPATH=src ~/venvs/ablation-venv/bin/python scripts/finetune/publish_hf.py data \
+  --out /scratch/$USER/hf-data --models-org ORG \
+  --folder finetune_evals=/scratch/$USER/evals/share/finetune_evals \
+  --folder finetune_evals_results=/scratch/$USER/evals/share/finetune_evals_results \
+  --folder ablation_testbed=/scratch/$USER/testbed/package \
+  --folder ablation_testbed_results=/scratch/$USER/testbed/results \
+  --extra forgetting=/scratch/$USER/forgetting/full \
+  --extra confidence=/scratch/$USER/evals/confidence
+PYTHONPATH=src ~/venvs/ablation-venv/bin/python scripts/finetune/publish_hf.py models \
+  --runs /scratch/$USER/finetune/runs --org ORG --dataset ORG/NAME
+```
+
 ## Checks
 
 `tests/test_finetune.py` runs on a tiny random Qwen2 model and a character-level tokenizer:
