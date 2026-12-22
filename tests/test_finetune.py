@@ -154,6 +154,73 @@ def test_overlapping_finds_copies_not_stock_wording():
     assert found.question_id.to_dict() == {"copy": 10, "stock-same": 11, "reworded": 12}
 
 
+def contamination_script():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "scripts" / "finetune" / "contamination.py"
+    spec = importlib.util.spec_from_file_location("contamination_script", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+def copy_case():
+    """A set whose question 1 is repeated as 2, plus a training item hidden inside question 4."""
+    long_q = "The major concentrations of proprioceptive receptors providing information " \
+             "about the position of the joint are located in the capsule"
+    short_q = "Which nerve supplies the lateral rectus muscle of the eye and is commonly " \
+              "injured in raised intracranial pressure"
+    vitamins = ["Vitamin A", "Vitamin C", "Vitamin D", "Vitamin E"]
+    rows = pd.DataFrame({
+        "question_id": [1, 2, 3, 4, 5],
+        "question": [long_q, long_q,
+                     "Which vitamin is a major lipid-soluble antioxidant in cell membranes?",
+                     "A 40 year old man presents after a fall from a ladder with headache, "
+                     "vomiting and double vision on looking to the left, and his scan shows a "
+                     "large clot. " + short_q + "?",
+                     "What is the capital of France?"],
+        "options": [["the joint capsule and ligaments", "the masseter muscle"]] * 2
+        + [vitamins + ["Vitamin K", "Vitamin B12"],
+           ["abducens", "trochlear", "oculomotor", "facial"],
+           ["Paris", "Lyon", "Nice", "Lille"]],
+    })
+    items = pd.DataFrame({
+        "id": ["t-long", "t-stem", "t-short", "t-unrelated"],
+        "question": [long_q.upper() + "?",
+                     "Which vitamin is the major lipid soluble antioxidant of cell membranes",
+                     short_q, "Insulin is made where"],
+        "options": [["a", "b", "c", "d"], vitamins, ["optic", "abducent nerve", "vagus", "x"],
+                    ["the pancreas islets", "the liver lobules", "x", "y"]],
+    })
+    return items, rows
+
+
+def test_overlapping_names_the_smallest_question_among_equal_matches():
+    items, rows = copy_case()
+    for order in (rows, rows.iloc[::-1]):
+        found = overlapping(items, order).set_index("id")
+        assert found.question_id.to_dict() == {"t-long": 1, "t-stem": 3, "t-short": 4}
+
+
+def test_contamination_finds_every_repeat_from_both_sides():
+    script = contamination_script()
+    items, rows = copy_case()
+    assert script.could_match(items, rows).tolist() == [True, True, True, False]
+    found = script.copied_questions(items, rows)
+    assert found.to_dict("list") == {
+        "question_id": ["1", "2", "3", "4"],
+        "id": ["t-long", "t-long", "t-stem", "t-short"],
+        "reason": ["wording", "wording", "stem and options", "wording"],
+    }
+    # Each side alone misses one: the training side names only one of the repeats 1 and 2,
+    # and question 4 holds t-short but is mostly other words, so only that side finds it.
+    assert 2 not in set(overlapping(items, rows).question_id)
+    questions = rows.assign(id=rows.question_id.astype(str))
+    training = items.rename(columns={"id": "question_id"})
+    assert "4" not in set(overlapping(questions, training).id)
+
+
 @pytest.mark.parametrize("bos", [None, 2])
 def test_encode_all_scores_only_the_answer(bos):
     tok = CharTokenizer(bos)

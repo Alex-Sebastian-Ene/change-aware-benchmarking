@@ -1,0 +1,30 @@
+# Second seed of qwen2.5-1.5b-health-medmcqa: the same recipe with seed 1, which only reshuffles
+# the order of the training examples (same data, same validation set). Next to seed 0 it shows
+# how much of each change comes from the recipe and how much from the luck of the order.
+name: qwen2.5-1.5b-health-medmcqa-seed1
+base:
+  repo: Qwen/Qwen2.5-1.5B
+  sha: e5dfabbcffd9b0c7b31d89b82c5a6b72e663f32c  # the model sha the leaderboard recorded
+data:
+  adapter: medmcqa
+  repo: openlifescienceai/medmcqa  # Apache-2.0; Indian medical entrance exam questions
+  sha: 91c6572c454088bf71b679ad90aa8dffcd0d5868
+  subject: health  # the MMLU-Pro category the run aims at
+  drop_subjects: [Dental]  # MMLU-Pro has no dental questions
+train:
+  seed: 1
+  batch_size: 64  # examples per optimizer step
+  # Tokens per forward pass, padding included: about 2048 fits a 40 GB A100 next to the
+  # 25 GB of float32 weights, gradients and AdamW state. Raise it on an 80 GB card for speed;
+  # the timing run's peak_gpu_gb shows the headroom.
+  micro_batch_tokens: 2048
+  max_tokens: 512  # per example
+  lr: 1.0e-5
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: false
+# Roughly log-spaced, for small early changes and larger late ones; the base model is step 0.
+checkpoints: [50, 150, 500, 1500, end]

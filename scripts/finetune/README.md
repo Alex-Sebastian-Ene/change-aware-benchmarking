@@ -214,10 +214,16 @@ The five worked examples are about 80% of every MMLU-Pro prompt (738 of 933 toke
 so `PrefixReuse` runs them once per model and then only each question's own tokens.
 `--check-reuse` compares that with a full pass.
 
-**Copies.** `contamination.py` runs the training data's copy check against every set. On
-30 Nov 2026, 278 of MedMCQA's 4,183 validation questions repeat a training question (271 with
-the same stem and options), as do 2 MMLU questions. MedQA, PubMedQA and MMLU-Pro had none. From
-MetaMathQA, 1 GSM8K and 4 MMLU questions. `eval_report.py` leaves these out for every model.
+**Copies.** `contamination.py` runs the training data's copy check between every set and the
+items the runs trained on, from both sides (each set question against the training items, and
+each training item against the set), so it finds every question that copies an item, repeats
+included, and gives the same table on every run. `eval_report.py` leaves the flagged questions
+out for every model. The counts of 30 Nov 2026 were made from the training side only, which
+finds a repeated question once: 278 of MedMCQA's 4,183 validation questions (271 with the same
+stem and options) and 2 MMLU questions, none in MedQA, PubMedQA or MMLU-Pro; from MetaMathQA,
+1 GSM8K and 4 MMLU questions. Rerun the check, then the report and the package. On the train
+split less Dental (close to, but not exactly, what the runs trained on), MedMCQA's count goes
+from 279 to 285.
 
 ```bash
 python scripts/finetune/contamination.py --data $S/data/medmcqa \
