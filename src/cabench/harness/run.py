@@ -6,7 +6,13 @@ from pathlib import Path
 
 from cabench.harness.manifest import build_manifest, write_manifest
 from cabench.harness.pins import HarnessConfig, HarnessPin, ModelPin, TaskPin, is_full_sha
-from cabench.harness.verify import check, verify_harness, verify_local_model, verify_task
+from cabench.harness.verify import (
+    TASK_SEED,
+    check,
+    verify_harness,
+    verify_local_model,
+    verify_task,
+)
 
 TASK_DIR = Path("configs/tasks")
 
@@ -82,7 +88,7 @@ def run(
             gen_kwargs=build_gen_kwargs(t),
             log_samples=True,
             limit=limit,
-            random_seed=0,
+            random_seed=TASK_SEED,
             numpy_random_seed=0,
             torch_random_seed=0,
         )
