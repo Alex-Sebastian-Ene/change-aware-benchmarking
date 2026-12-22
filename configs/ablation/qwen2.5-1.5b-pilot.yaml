@@ -1,0 +1,22 @@
+# Dose pilot for Qwen2.5-1.5B, run in memory on the targeting questions (pilot.py).
+# The 0.5B pilot (25 Nov 2026) showed health-targeted neurons near chance overall already at
+# 0.5%, so the targeted doses here go 25 times lower. Random doses cover the range where
+# 0.5B went from no change (2%) to near chance (10%).
+name: qwen2.5-1.5b
+base:
+  repo: Qwen/Qwen2.5-1.5B
+  sha: e5dfabbcffd9b0c7b31d89b82c5a6b72e663f32c  # the model sha the leaderboard recorded
+groups:
+  - unit: neuron
+    selection: targeted
+    target: health
+    contrast: true
+    doses: [0.0002, 0.0005, 0.001, 0.002, 0.005]
+  - unit: neuron
+    selection: random
+    doses: [0.01, 0.02, 0.05, 0.1]
+    seeds: [0]
+  - unit: head
+    selection: random
+    doses: [0.02, 0.05, 0.1, 0.2]
+    seeds: [0]
