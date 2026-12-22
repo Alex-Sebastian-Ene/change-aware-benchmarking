@@ -156,6 +156,96 @@ uv run --group irt python scripts/irt/efficbench_pairs.py
 (`results/irt/bayesian/fit_speed.csv`). `plot_pairs.py` draws presentation figures for the pair
 results and that timing into `results/figures/`, following `design.md`.
 
+### Pair-study scripts (`scripts/irt/pairs/`)
+
+The scripts behind the pair studies of 1–4 Dec 2026: our own fine-tunes and the ablation test
+bed as pairs, interval methods, flip strata, sequential stopping, the Liu allocation and the
+Zhang baselines. They find the repository root from their own place, so they run from any
+folder. Drivers (`run_*`) fit and write a results folder. Read-outs (`readout_*`, `power_*`)
+only read and print tables; the judging rules they share are in `judging.py`. Each script's
+docstring names its inputs, its folder and its command.
+
+`locations.py` reads the two packages that are not part of efficbench from one place each. A
+script that needs a missing package stops and names the variable.
+
+| Variable | Package | Default |
+|---|---|---|
+| `CABENCH_FINETUNE` | our fine-tune evaluations (`models.csv`, `report/`, `responses_*.npz`) | `data/raw/finetune_evals/finetune_evals` |
+| `CABENCH_TESTBED` | the ablation test bed (`variants.csv`, `truth.csv`, `responses_*.npz`) | `data/raw/testbed/package` |
+
+The drivers reuse `run_pairs.run_folds`. Those that add methods replace `run_pairs` functions
+when imported, rather than change `run_pairs.py`, so the five existing methods stay as they
+are. Each docstring names what it replaces. `<mode>` is `extended` (efficbench pairs),
+`ownruns` (our fine-tunes) or `testbed`. Drivers take `--smoke` for a quick check that writes
+a `_smoke` folder. The IRT fit depends slightly on the BLAS thread count, so a rerun of
+`random + corrected parent model` agrees to about 1e-3, not bit for bit.
+
+Prefix each command with `uv run --group irt python scripts/irt/pairs/`:
+
+| Results folder in `results/irt/pairs/` | Driver | Read-outs |
+|---|---|---|
+| `efficbench_mmlu_extended/` | `../efficbench_pairs.py` | `readout_extended.py flips`, `readout_extended.py read 0.01` |
+| `efficbench_mmlu_<mode>/` (ownruns, testbed) | `run_own_pairs.py <mode>` | `readout_own_pairs.py <mode> 0.01` |
+| `efficbench_mmlu_<mode>_intervals/` | `run_intervals.py <mode>` | `readout_intervals.py <mode>`; `readout_intervals_testbed.py` (test bed, per base) |
+| `efficbench_mmlu_<mode>_intervals2/` | `run_intervals_round2.py <mode>` | `readout_intervals_round2.py <mode>` |
+| `efficbench_mmlu_<mode>_flips/` | `run_flip_strata.py <mode>` (maps from `flip_maps.py`) | `readout_flip_strata.py <mode>` |
+| `efficbench_mmlu_<mode>_stopping2/` | `run_stopping_wor.py <mode>` | `readout_stopping_wor.py <mode>` |
+| `efficbench_mmlu_<mode>_flips2/` and `_zhang_v3/` | `run_liu_zhang.py <mode>` | `readout_liu_zhang.py <mode> liu\|zhang\|mdad` |
+
+Earlier runs whose code is no longer here (decision log, 5 Dec): `_stopping/` (with-replacement
+draws; read by `readout_stopping.py <mode>`), `_zhang/` and `_zhang_v2/` (the ridge calibrated on
+one mean per model and on every row; `_zhang/` is read by `readout_conformal_recheck.py <mode>`)
+and `_intervals2_saved/`.
+
+`readout_conformal_recheck.py <mode> [population]` reads `_intervals2/` and `_zhang/` and
+recomputes every conformal interval of the pair runs: V-optimal, scaled conformal, the MBAT
+variants and the Zhang ridge. It prints the protocol's pool (one mean per pair) next to a
+per-row pool. `population` (ownruns, testbed) adds a calibration within our fine-tunes, twins
+and test-bed stages.
+
+`run_pairs.conformal_intervals` uses a model-weighted pool (`_zhang_v3/`; `_zhang/` has one
+mean per model and `_zhang_v2/` every row's error). Each calibration model weighs 1, spread
+over its non-missing errors, and the test point weighs 1. A model whose error is the same for
+every seed gives one score, its mean, so seed-constant methods keep the rank rule exactly. Of
+the methods that use it, only `random + ridge (Zhang)` varies by seed.
+
+The power checks fit nothing and print only:
+
+| Script | Reads | Prints |
+|---|---|---|
+| `power_detection_floor.py` | fine-tune `report/`, test-bed `truth.csv` | smallest detectable change per budget k |
+| `power_detection_bands.py` | the three `_intervals/` folders | detection by true-change band and method, on the pairs where every method has an interval, then on each method's own pairs |
+| `power_detection_by_method.py` | the three `_intervals/` folders | detection, wrong direction and width per method, on the same common pair set, then on each method's own pairs |
+| `power_flip_strata_testbed.py` | test bed | design effect of flip strata on test-bed pairs |
+| `power_flip_strata_finetunes.py` | test bed and fine-tunes | test-bed flip strata used on our fine-tunes |
+| `power_flip_strata_efficbench.py` | efficbench matrix, `extended_intervals/pairs.csv` | flip strata on efficbench pairs |
+| `power_subject_test.py` | test bed | per-subject drop test against the overall test |
+
+### MBAT inside the tracker
+
+`tracker_mbat.py` and `tracker_mbat_half.py` run `tracker.py` with its question design replaced
+by MBAT, the pair study's adaptive method (`pairs/run_intervals.py`): a prior centred on the
+parent's ability and V-optimal questions chosen for each checkpoint from its own answers. They
+replace `tracker.estimated`, `tracker.learn` and `tracker.follow` when run and leave
+`tracker.py` as it is, so the bank regression, the learned correction and the look-back are the
+tracker's. They take `tracker.py`'s sources and options and write the same two parquet files.
+
+| Script | Questions per checkpoint | Unbiased check |
+|---|---|---|
+| `tracker_mbat.py` | k chosen by MBAT | none |
+| `tracker_mbat_half.py` | k // 2 chosen by MBAT, then k - k // 2 random, subject-stratified | from the random half |
+
+`paired=1` takes MBAT's change as its prediction for the checkpoint minus its prediction for
+the parent on the unasked questions, so the parent's misfit to the item model cancels. The
+version that came closest to the tracker's own design is the half design with `paired=1`:
+
+```bash
+uv run --group irt python scripts/irt/tracker_mbat_half.py team_pro ks=100,200,500 seeds=3 paired=1 name=team_pro_mbathalfpaired
+```
+
+Choosing the questions is spread over the available CPUs with forked processes, so on Windows
+it runs in one process.
+
 ## Use a teammate's fitted model
 
 Selection is independent of the fitting backend. `cabench.design` uses only NumPy and SciPy;
