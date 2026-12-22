@@ -1,0 +1,17 @@
+# MMLU compatibility check (30 Nov 2026): a model whose MMLU answers efficbench holds (from the
+# Open LLM Leaderboard's public details, data/processed/mmlu_choices.parquet), scored with the
+# test bed's scorer on an L4, to see whether our MMLU prompts and scoring give the same answers.
+#   testbed_score.py --config configs/ablation/efficbench_check.yaml --base qwen-1.8b-llamafied \
+#     --sets mmlu --include-base --ladders none --out /scratch/$USER/testbed/efficbench_check
+# The leaderboard ran revision 2d58d553 on 4 Jan 2024 in float16 (its results file); 06f35eec
+# only added and deleted a tokenizer.json, so the weights and merges.txt are the same. That
+# merges.txt stops mid-pair at 1 MiB (109,171 lines), which today's tokenizers reject, while the
+# slow GPT2Tokenizer of the time read its lines without the first and last, dropping the cut
+# pair: the tokenizer folder holds the same vocab.json with the header and the 109,170 pairs.
+bases:
+  qwen-1.8b-llamafied:
+    repo: KnutJaegersberg/Qwen-1_8B-Llamafied
+    sha: 06f35eecb3107c377f2fe4a5b9602901f9646141
+    dtype: float16
+    tokenizer: /scratch/ase1g23/testbed/efficbench_check/tokenizer
+families: []
