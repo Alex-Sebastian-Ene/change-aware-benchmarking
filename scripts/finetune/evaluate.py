@@ -30,7 +30,7 @@ import pandas as pd
 import yaml
 
 from cabench.ablation import base_snapshot
-from cabench.ablation_scoring import TARGETING_CSV, load_model, peak_rss_gib
+from cabench.ablation_scoring import TARGETING_CSV, load_model, model_files_dir, peak_rss_gib
 from cabench.evaluation import (
     LOADERS,
     encode_training,
@@ -88,6 +88,8 @@ def main() -> None:
     p.add_argument("--show-prompts", action="store_true")
     p.add_argument("--log-every", type=int, default=2000)
     p.add_argument("--device", default="cuda")
+    p.add_argument("--gpus", type=int, default=1,
+                   help="split each model's layers across this many GPUs (large models)")
     a = p.parse_args()
 
     import torch
@@ -129,15 +131,16 @@ def main() -> None:
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "model.json").write_text(json.dumps(m, indent=2, default=str))
         t0 = time.time()
-        model = load_model(m["path"], a.device)
-        tokenizer = AutoTokenizer.from_pretrained(m["path"])
+        model = load_model(m["path"], a.device, gpus=a.gpus)
+        tokenizer = AutoTokenizer.from_pretrained(model_files_dir(m["path"]))
         print(f"{m['key']}: loaded in {time.time() - t0:.0f} s; to do {jobs}", flush=True)
         for s, f in jobs:
             if (folder / f"{s}-{f}.parquet").exists():  # another job finished it meanwhile
                 print(f"{m['key']} {s}-{f}: done meanwhile, skipped", flush=True)
                 continue
             if a.device.startswith("cuda"):
-                torch.cuda.reset_peak_memory_stats()
+                for gpu in range(a.gpus):
+                    torch.cuda.reset_peak_memory_stats(gpu)
             start, extra = time.time(), {}
             if s == "gsm8k":
                 rows, shots = question_set(s)
@@ -168,8 +171,10 @@ def main() -> None:
                     "accuracy": round(float(df.correct.mean()), 4),
                     "seconds": round(seconds, 1),
                     "seconds_per_question": round(seconds / max(len(df), 1), 4),
-                    "peak_gpu_gb": (round(torch.cuda.max_memory_allocated() / 1e9, 2)
+                    "peak_gpu_gb": (max(round(torch.cuda.max_memory_allocated(g) / 1e9, 2)
+                                        for g in range(a.gpus))
                                     if a.device.startswith("cuda") else None),
+                    "gpus": a.gpus,
                     # The GPU model matters: bf16 rounding differs between GPU types and
                     # flips near-tied answers, so compare models scored on the same type.
                     "gpu": (torch.cuda.get_device_name() if a.device.startswith("cuda")

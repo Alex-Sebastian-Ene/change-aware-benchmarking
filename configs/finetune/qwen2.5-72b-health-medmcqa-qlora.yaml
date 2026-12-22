@@ -1,0 +1,40 @@
+# Health fine-tune of Qwen2.5-72B, the strongest pretrained model on the leaderboard
+# (MMLU-Pro 0.597), with QLoRA: the base is frozen in 4 bits (NF4, double quantisation,
+# bfloat16 compute) and rank-16 LoRA adapters on every linear layer of every block train in
+# float32. Training every weight would need about 1.2 TB of GPU memory. The same data,
+# batches, schedule shape and checkpoints as the other health runs, with a peak learning
+# rate of 1e-4, usual for LoRA. No dropout, so a resumed run repeats an unbroken one.
+#
+# The 4-bit base takes about 41 GB and the adapters with their AdamW state about 3.4 GB, so
+# it fits one 80 GB A100. Each checkpoint saves only the adapter (0.84 GB, with the base's
+# repository and commit); scoring loads the bfloat16 base and merges the adapter into it, so
+# the base and its fine-tunes are scored the same way and differ only by the adapter.
+# The base download is 145 GB.
+name: qwen2.5-72b-health-medmcqa-qlora
+base:
+  repo: Qwen/Qwen2.5-72B  # Qwen License
+  sha: 587cc4061cf6a7cc0d429d05c109447e5cf063af  # the model sha the leaderboard recorded
+data:
+  adapter: medmcqa
+  repo: openlifescienceai/medmcqa  # Apache-2.0; Indian medical entrance exam questions
+  sha: 91c6572c454088bf71b679ad90aa8dffcd0d5868
+  subject: health  # the MMLU-Pro category the run aims at
+  drop_subjects: [Dental]  # MMLU-Pro has no dental questions
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-4
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  method: qlora  # 4-bit frozen base, LoRA adapters (cabench.finetune.attach_lora)
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+checkpoints: [50, 150, 500, 1500, end]

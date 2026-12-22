@@ -1,0 +1,30 @@
+# Health fine-tune of Qwen2.5-3B, between the 1.5B and 7B runs of the same family: the same
+# data, settings and checkpoints as qwen2.5-1.5b-health-medmcqa. Leaderboard MMLU-Pro 0.320.
+#
+# About 49 GB of float32 weights, gradients and AdamW state on one 80 GB A100. Scaling the
+# 1.5B run's activations (13.5 GB at 2048 tokens) puts the peak near 71 GB without gradient
+# checkpointing; the timing run's probe of the longest micro-batch decides. If its peak is
+# over 75 GB, turn checkpointing on.
+name: qwen2.5-3b-health-medmcqa
+base:
+  repo: Qwen/Qwen2.5-3B  # Qwen Research License (research use)
+  sha: e4aa5ac50aa507415cda96cc99eb77ad0a3d2d34  # the model sha the leaderboard recorded
+data:
+  adapter: medmcqa
+  repo: openlifescienceai/medmcqa  # Apache-2.0; Indian medical entrance exam questions
+  sha: 91c6572c454088bf71b679ad90aa8dffcd0d5868
+  subject: health  # the MMLU-Pro category the run aims at
+  drop_subjects: [Dental]  # MMLU-Pro has no dental questions
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-5
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: false
+checkpoints: [50, 150, 500, 1500, end]

@@ -27,6 +27,11 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.16.10",
 ]
+finetune = [
+    "accelerate>=1.16.0",
+    "bitsandbytes>=0.50.2 ; sys_platform == 'linux'",
+    "peft>=0.22.0",
+]
 irt = [
     "matplotlib>=3.11.2",
     "scikit-learn>=1.9.1",

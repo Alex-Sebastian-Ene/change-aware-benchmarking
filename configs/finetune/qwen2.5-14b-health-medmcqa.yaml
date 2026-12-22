@@ -1,0 +1,34 @@
+# Health fine-tune of Qwen2.5-14B, the largest model whose every weight we can train, with
+# the same data, settings and checkpoints as qwen2.5-7b-health-medmcqa. Leaderboard MMLU-Pro
+# 0.525, above the strength split's cuts over the 333 pretrained models (0.336) and over all
+# 4,576 (0.461).
+#
+# About 236 GB of float32 weights, gradients and AdamW state, so its layers are split across
+# four A100s (about 59 GB each, with gradient checkpointing). That needs scavenger_4a100's
+# 4-GPU nodes with 80 GB cards: check their memory first (scripts/finetune/README.md). Each
+# saved state for --resume is about 177 GB (float32 weights and AdamW), so a run needs about
+# 500 GB of scratch at its peak, with 148 GB of checkpoints.
+name: qwen2.5-14b-health-medmcqa
+base:
+  repo: Qwen/Qwen2.5-14B  # Apache-2.0
+  sha: 83a1904df002b00bc8db6f877821cb77dbb363b0  # the model sha the leaderboard recorded
+data:
+  adapter: medmcqa
+  repo: openlifescienceai/medmcqa  # Apache-2.0; Indian medical entrance exam questions
+  sha: 91c6572c454088bf71b679ad90aa8dffcd0d5868
+  subject: health  # the MMLU-Pro category the run aims at
+  drop_subjects: [Dental]  # MMLU-Pro has no dental questions
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-5
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  gpus: 4  # layers split across four GPUs
+checkpoints: [50, 150, 500, 1500, end]
