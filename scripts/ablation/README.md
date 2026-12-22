@@ -15,6 +15,8 @@ Two kinds of selection:
 Doses are fractions of all heads or all neurons and are nested: a larger dose removes
 everything a smaller one does.
 
+Fine-tuning runs, which add gains and real training checkpoints, are in `scripts/finetune/`.
+
 ## Targeting questions
 
 `configs/ablation/mmlu_pro_targeting.csv` holds 1,807 MMLU-Pro test questions, 15% of each

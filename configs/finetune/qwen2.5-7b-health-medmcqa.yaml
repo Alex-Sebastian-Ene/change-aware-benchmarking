@@ -1,0 +1,33 @@
+# Health fine-tune of Qwen2.5-7B, the strongest base in the study, to test whether change
+# detection can tell apart models stronger than the ones it was calibrated on. Its
+# leaderboard MMLU-Pro score (0.437) is above the strength split's cut over the 333
+# pretrained models (0.336), though below the cut over all 4,576 (0.461). The same data,
+# settings and checkpoints as qwen2.5-1.5b-health-medmcqa.
+#
+# Its float32 weights, gradients and AdamW state take about 122 GB, so its layers are split
+# across two 80 GB A100s (gpus: 2), about 61 GB each. Gradient checkpointing keeps a pass of
+# 2048 tokens within the rest. Neither changes what is computed, only where and when.
+name: qwen2.5-7b-health-medmcqa
+base:
+  repo: Qwen/Qwen2.5-7B  # Apache-2.0
+  sha: 57597c00770845ceba45271ba1b24c94bbcc7baf  # the model sha the leaderboard recorded
+data:
+  adapter: medmcqa
+  repo: openlifescienceai/medmcqa  # Apache-2.0; Indian medical entrance exam questions
+  sha: 91c6572c454088bf71b679ad90aa8dffcd0d5868
+  subject: health  # the MMLU-Pro category the run aims at
+  drop_subjects: [Dental]  # MMLU-Pro has no dental questions
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-5
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  gpus: 2  # layers split across two GPUs
+checkpoints: [50, 150, 500, 1500, end]
