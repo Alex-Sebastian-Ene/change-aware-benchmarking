@@ -7,7 +7,9 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from cabench.harness.parsers import get_parser
-from cabench.harness.pins import HarnessPin, TaskPin
+from cabench.harness.pins import HarnessPin, ModelPin, TaskPin
+
+TOKENIZER_FILES = ("tokenizer.json", "tokenizer.model", "vocab.json")  # any one will do
 
 
 class PinMismatch(RuntimeError):
@@ -27,6 +29,36 @@ def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
         while block := f.read(chunk):
             h.update(block)
     return h.hexdigest()
+
+
+def local_model_id(model_dir: Path) -> str:
+    """40-hex id of a local checkpoint: SHA-256 over every file's relative path and SHA-256.
+
+    It has the shape of a commit, so it is used wherever a model sha is. The scripts that
+    write checkpoints record the same id (cabench.ablation.model_id): keep the two in step.
+    """
+    root = Path(model_dir)
+    h = sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        h.update(f"{path.relative_to(root).as_posix()}\0{sha256_file(path)}\n".encode())
+    return h.hexdigest()[:40]
+
+
+def verify_local_model(model: ModelPin) -> None:
+    """Check `model.path` is a complete model folder whose contents hash to `model.sha`."""
+    path = Path(model.path)
+    if not path.is_dir():
+        raise PinMismatch(f"local checkpoint {path} is not a folder (or isn't readable here)")
+    if any(c in str(path) for c in ",="):
+        raise PinMismatch(f"local checkpoint {path}: lm-eval can't take a path with ',' or '='")
+    if (path / "adapter_config.json").exists():
+        # transformers would load the adapter's base model from the Hub at no pinned revision
+        raise PinMismatch(f"{path} is a PEFT adapter: merge it into its base model and save that")
+    if not (path / "config.json").exists():
+        raise PinMismatch(f"{path} has no config.json: is it the model folder itself?")
+    if not any((path / name).exists() for name in TOKENIZER_FILES):
+        raise PinMismatch(f"{path} has no tokenizer: copy the base model's tokenizer files into it")
+    check(f"local checkpoint {path} model id", local_model_id(path), model.sha)
 
 
 def git(repo: Path, *args: str) -> str:
