@@ -78,7 +78,7 @@ def model_context(
     }
 
 
-def parameter_context(theta_train, alpha, beta, *, subjects=None, item_ids=None):
+def parameter_context(theta_train, alpha, beta, *, subjects=None, item_ids=None, target=None):
     """Adapter for any fitted linear-logit 1PL/2PL/MIRT: sigmoid(theta @ alpha.T - beta).
 
     For sigmoid(a * (theta-b)), pass beta=a*b. For Rasch, pass alpha=ones((Q,1)).
@@ -108,7 +108,14 @@ def parameter_context(theta_train, alpha, beta, *, subjects=None, item_ids=None)
     scale = emb.std(0)
     emb = (emb - emb.mean(0)) / np.where(scale > 0, scale, 1)
     ctx = model_context(
-        theta_train, a, predict, infer, embeddings=emb, subjects=subjects, item_ids=item_ids
+        theta_train,
+        a,
+        predict,
+        infer,
+        embeddings=emb,
+        subjects=subjects,
+        item_ids=item_ids,
+        target=target,
     )
     ctx.update(theta=np.asarray(theta_train), alpha=a, beta=b)
     return ctx
@@ -131,8 +138,12 @@ def information_weights(ctx, theta, items=None):
     return weights
 
 
-def static_design(ctx, k, criterion="voptimal"):
-    """Static Fisher / greedy V-optimal selection, independent of the fitting backend."""
+def static_design(ctx, k, criterion="voptimal", strata=None, quota=None):
+    """Static Fisher / greedy V-optimal selection, independent of the fitting backend.
+
+    strata (one label per item) and quota ({label: items}) cap how many items each stratum
+    gives, so greedy V-optimal picks the best items within each stratum's share.
+    """
     ctx = as_context(ctx)
     if not 1 <= k <= ctx["n_items"] or criterion not in {"fisher", "voptimal"}:
         raise ValueError("Use a valid budget and criterion: fisher or voptimal")
@@ -144,11 +155,16 @@ def static_design(ctx, k, criterion="voptimal"):
         return np.argsort(-weights * a[:, 0] ** 2, kind="stable")[:k]
     cov = ctx["prior_cov"].copy()
     selected = []
+    left = None if quota is None else {label: quota.get(label, 0) for label in np.unique(strata)}
     for _ in range(k):
         gain = voptimal_gain(a, weights, cov, ctx["target"])
         gain[selected] = -np.inf
+        if left is not None:
+            gain[np.isin(strata, [label for label, n in left.items() if n <= 0])] = -np.inf
         item = int(np.argmax(gain))
         selected.append(item)
+        if left is not None:
+            left[strata[item]] -= 1
         c = cov @ a[item]
         cov -= weights[item] * np.outer(c, c) / (1 + weights[item] * a[item] @ c)
     return np.array(selected)
