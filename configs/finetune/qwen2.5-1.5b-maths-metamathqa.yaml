@@ -1,0 +1,28 @@
+# Maths fine-tune of Qwen2.5-1.5B: every weight, one pass, checkpoints along the run. The
+# same base, settings and checkpoint steps as qwen2.5-1.5b-health-medmcqa, so the two runs
+# differ only in subject. MetaMathQA is sampled down to the health run's 173,872 examples;
+# its worked solutions are longer, so each step takes about twice the tokens.
+name: qwen2.5-1.5b-maths-metamathqa
+base:
+  repo: Qwen/Qwen2.5-1.5B
+  sha: e5dfabbcffd9b0c7b31d89b82c5a6b72e663f32c  # the model sha the leaderboard recorded
+data:
+  adapter: metamathqa
+  repo: meta-math/MetaMathQA  # MIT; rewrites of GSM8K and MATH training problems
+  sha: aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18
+  subject: math  # the MMLU-Pro category the run aims at
+  validation_holdout: 2000  # no validation split: hold out whole original problems
+  max_examples: 173872  # the health run's training size
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-5
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: false
+checkpoints: [50, 150, 500, 1500, end]
