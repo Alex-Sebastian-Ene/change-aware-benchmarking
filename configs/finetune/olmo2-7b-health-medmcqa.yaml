@@ -1,0 +1,31 @@
+# Health fine-tune of OLMo-2 7B (AI2), the 7B twin of olmo2-1b-health-medmcqa and a
+# second family at 7B beside qwen2.5-7b-health-medmcqa, with the same data, settings and
+# checkpoints. Not on the leaderboard; our own evaluation scores the base.
+#
+# About 117 GB of float32 weights, gradients and AdamW state, so its layers are split across
+# two 80 GB A100s as for Qwen2.5-7B, with gradient checkpointing. Its weights are stored in
+# float32, so each checkpoint is 29 GB, about 146 GB for all five.
+name: olmo2-7b-health-medmcqa
+base:
+  repo: allenai/OLMo-2-1124-7B  # Apache-2.0
+  sha: 7df9a82518afdecae4e8c026b27adccc8c1f0032  # the Hub's main branch on 4 Dec 2026
+data:
+  adapter: medmcqa
+  repo: openlifescienceai/medmcqa  # Apache-2.0; Indian medical entrance exam questions
+  sha: 91c6572c454088bf71b679ad90aa8dffcd0d5868
+  subject: health  # the MMLU-Pro category the run aims at
+  drop_subjects: [Dental]  # MMLU-Pro has no dental questions
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-5
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  gpus: 2  # layers split across two GPUs
+checkpoints: [50, 150, 500, 1500, end]

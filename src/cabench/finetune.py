@@ -14,6 +14,19 @@ names (cabench.ablation.write_weights), so it loads like the base and the pinned
 evaluate it as a local checkpoint. Its lineage row names its parent: the base model for the
 first checkpoint, the previous checkpoint after that.
 
+Models too large to train every weight of (about 16 bytes of state per parameter, so 14B is
+the ceiling on our GPUs) train LoRA adapters instead (`method: lora`, or `qlora` with the
+frozen base held in 4 bits). The base stays frozen; each checkpoint saves only the adapter,
+with the base it belongs to (`write_adapter`), and scoring merges it into the base's own
+bfloat16 weights, so a parent and its child are scored the same way. These children are a
+different kind of change from the full-weight runs and are labelled by their method.
+
+A run can be continued after its job stops (a time limit or pre-emption): `save_state`
+writes the trainable weights, the optimizer state and the progress so far, and `train`
+picks up from the step after. The data order is fixed by the seed, so a continued run sees
+the same examples in the same order; on a GPU it is not bit-identical to an unbroken run,
+as no two GPU runs are.
+
 Datasets come in through adapters that turn a source table into rows of id, subject,
 question, options, prompt and target. Before training, items that copy an MMLU-Pro test
 question are dropped (`overlapping`).
@@ -30,10 +43,13 @@ import numpy as np
 import pandas as pd
 
 ANSWER = "The correct answer is"
+METHODS = ("full", "lora", "qlora")
+# Every linear layer of a Qwen2/Llama-style block, as in the QLoRA paper.
+LORA_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
 FT_LINEAGE_COLUMNS = (
     "variant", "model_repo", "model_id", "path", "parent_repo", "parent_id", "base_repo",
     "base_sha", "step", "examples_seen", "subject", "dataset", "dataset_sha", "seed",
-    "recipe", "val_loss", "created_utc",
+    "recipe", "method", "val_loss", "created_utc",
 )
 
 # "Ans. is 'b' i.e., ", "Ans: c ", "Ans. (b) ": an explanation's opening reference to an
@@ -301,19 +317,34 @@ class Settings:
     validation_examples: int = 1000
     gradient_checkpointing: bool = False
     gpus: int = 1  # GPUs the model's layers are split across (split_across)
+    # "full" trains every weight in float32. "lora" freezes the base in bfloat16 and trains
+    # LoRA adapters in float32; "qlora" does the same with the frozen base in 4 bits (NF4).
+    method: str = "full"
+    lora_rank: int = 16
+    lora_alpha: int = 32
+    lora_dropout: float = 0.0
+    lora_targets: tuple = LORA_TARGETS
 
     def __post_init__(self):
         if self.micro_batch_tokens < self.max_tokens:
             raise ValueError("micro_batch_tokens must hold at least one example of max_tokens")
         if self.gpus < 1:
             raise ValueError("gpus must be at least 1")
+        if self.method not in METHODS:
+            raise ValueError(f"method must be one of {METHODS}, not {self.method!r}")
+        if self.method == "qlora" and self.gpus != 1:
+            raise ValueError("qlora runs on one GPU: the 4-bit base of a 72B model fits on one")
+        if self.method != "full" and (self.lora_rank < 1 or not self.lora_targets):
+            raise ValueError("LoRA needs lora_rank >= 1 and at least one target module")
 
     @classmethod
     def from_config(cls, config: dict) -> "Settings":
-        given = config.get("train", {}) or {}
+        given = dict(config.get("train", {}) or {})
         unknown = set(given) - {f.name for f in fields(cls)}
         if unknown:
             raise ValueError(f"unknown train settings: {sorted(unknown)}")
+        if "lora_targets" in given:
+            given["lora_targets"] = tuple(given["lora_targets"])
         return cls(**given)
 
 
@@ -346,6 +377,35 @@ def _inputs_to(device):
     return lambda module, args, kwargs: (move(args), move(kwargs))
 
 
+def _layer_gpus(model, gpus: int) -> tuple[list[int], int]:
+    """split_across's placement: which GPU each layer goes to, and which takes the norm and
+    head (the first when the head is tied to the embeddings, else the last). Reads only the
+    shapes, so the model may be an empty one on the meta device."""
+    inner, head = model.model, model.lm_head
+    tied = head.weight is inner.embed_tokens.weight
+    sizes = [sum(p.numel() for p in layer.parameters()) for layer in inner.layers]
+    first = inner.embed_tokens.weight.numel()
+    total = first + sum(sizes) + (0 if tied else head.weight.numel())
+    # A layer goes to the GPU whose share of the weights holds the layer's midpoint.
+    starts = first + np.cumsum([0, *sizes[:-1]])
+    where = [min(gpus - 1, int((s + n / 2) * gpus // total))
+             for s, n in zip(starts, sizes, strict=True)]
+    return where, 0 if tied else gpus - 1
+
+
+def device_map(model, gpus: int) -> dict[str, int]:
+    """split_across's placement as a from_pretrained device_map, so each layer's weights load
+    straight onto its GPU rather than through host memory. `model` may be an empty one on
+    the meta device. from_pretrained then adds accelerate's hooks, which move each layer's
+    inputs to its GPU as split_across's do."""
+    where, last = _layer_gpus(model, gpus)
+    first = ["model.embed_tokens"]
+    if getattr(model.model, "rotary_emb", None) is not None:
+        first.append("model.rotary_emb")
+    return {**dict.fromkeys(first, 0), **{f"model.layers.{i}": d for i, d in enumerate(where)},
+            "model.norm": last, "lm_head": last}
+
+
 def split_across(model, devices: list) -> list[int]:
     """Place a decoder-only model (embeddings, a stack of layers, a final norm and an output
     head, as in Qwen2 and Llama) on several GPUs, for a model whose float32 weights,
@@ -360,21 +420,14 @@ def split_across(model, devices: list) -> list[int]:
     training would be. Returns the number of layers on each GPU.
     """
     inner, head = model.model, model.lm_head
-    tied = head.weight is inner.embed_tokens.weight
-    sizes = [sum(p.numel() for p in layer.parameters()) for layer in inner.layers]
-    first = inner.embed_tokens.weight.numel()
-    total = first + sum(sizes) + (0 if tied else head.weight.numel())
-    # A layer goes to the GPU whose share of the weights holds the layer's midpoint.
-    starts = first + np.cumsum([0, *sizes[:-1]])
-    where = [min(len(devices) - 1, int((s + n / 2) * len(devices) // total))
-             for s, n in zip(starts, sizes, strict=True)]
+    where, last = _layer_gpus(model, len(devices))
     inner.embed_tokens.to(devices[0])
     if getattr(inner, "rotary_emb", None) is not None:
         inner.rotary_emb.to(devices[0])
     for layer, d in zip(inner.layers, where, strict=True):
         layer.to(devices[d])
     for module in (inner.norm, head):
-        module.to(devices[0] if tied else devices[-1])
+        module.to(devices[last])
     for module in (*inner.layers, inner.norm, head):
         module.register_forward_pre_hook(_inputs_to(next(module.parameters()).device),
                                          with_kwargs=True)
@@ -383,6 +436,20 @@ def split_across(model, devices: list) -> list[int]:
     if stray:
         raise ValueError(f"not placed on {devices}: {stray[:3]}")
     return [where.count(d) for d in range(len(devices))]
+
+
+def place(model, device, gpus: int = 1) -> list[int] | None:
+    """Move the model to `device`, or with gpus > 1 split its layers across the first
+    `gpus` GPUs (split_across) and return the number of layers on each."""
+    import torch
+
+    if gpus == 1:
+        model.to(device)
+        return None
+    if torch.cuda.device_count() < gpus:
+        raise SystemExit(f"asked to split the model across {gpus} GPUs, but "
+                         f"{torch.cuda.device_count()} are visible")
+    return split_across(model, [torch.device("cuda", i) for i in range(gpus)])
 
 
 def answer_loss(model, ids, mask, labels):
@@ -417,16 +484,29 @@ def mean_loss(model, examples: list, device, max_tokens: int, pad_id: int) -> fl
 
 def train(model, examples: list, steps: list, settings: Settings, device, pad_id: int,
           total: int | None = None, on_checkpoint=None, checkpoint_at=(), log=print,
-          log_every: int = 25) -> list[dict]:
+          log_every: int = 25, start: int = 0, optimizer_state: dict | None = None,
+          on_state=None, state_every: float | None = None,
+          deadline: float | None = None) -> list[dict]:
     """Run the optimizer steps; returns one row per step (loss, learning rate, tokens, time).
 
     `total` is the full run's step count, which sets the learning-rate schedule, so a timing
     run that stops early takes the same first steps as the real one. on_checkpoint(step) is
-    called after each step in checkpoint_at.
+    called after each step in checkpoint_at. Only parameters that require gradients train
+    (all of them for a full run, the adapters for LoRA).
+
+    To continue a run, `start` is the number of steps already taken and `optimizer_state`
+    the optimizer's state after them (emptied once loaded); the model must hold the weights
+    from that point.
+    on_state(step, optimizer, rows) saves what a later run needs to continue, with `rows`
+    the steps taken so far in this call: it is called after each checkpoint, every
+    `state_every` seconds, and once `deadline` (a time.time() value) has passed, after which
+    training stops early. Returned rows cover only the steps taken here, with tokens and
+    seconds counted from `start`.
 
     After the first step, once the optimizer state exists, the largest micro-batch the run
     can meet (its longest examples) is passed forward and back without updating anything,
-    so the peak GPU memory, and any shortage, shows within the first minutes.
+    so the peak GPU memory, and any shortage, shows within the first minutes. A continued
+    run does the same after its first step.
     """
     import torch
 
@@ -434,12 +514,24 @@ def train(model, examples: list, steps: list, settings: Settings, device, pad_id
     lengths = np.array([len(e.input_ids) for e in examples])
     longest = np.argsort(-lengths, kind="stable")[:settings.micro_batch_tokens // lengths.max() + 1]
     probe = micro_batches(examples, longest, settings.micro_batch_tokens, pad_id)[0]
-    opt = torch.optim.AdamW(model.parameters(), lr=settings.lr, betas=(0.9, 0.95), eps=1e-8,
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=settings.lr, betas=(0.9, 0.95), eps=1e-8,
                             weight_decay=settings.weight_decay, fused=device.type == "cuda")
+    if optimizer_state is not None:
+        opt.load_state_dict(optimizer_state)
+        # Own every loaded tensor and empty the given dict, so a memory-mapped state from
+        # load_state is let go: tensors left on the CPU would still map the saved file, which
+        # then keeps its disk space after the next save replaces it.
+        for state in opt.state.values():
+            for key, value in state.items():
+                if torch.is_tensor(value) and value.device.type == "cpu":
+                    state[key] = value.clone()
+        optimizer_state.clear()
     checkpoint_at = set(checkpoint_at)
-    history, tokens, start = [], 0, time.time()
+    history, tokens, t0 = [], 0, time.time()
+    last_state = t0
     model.train()
-    for step, idx in enumerate(steps, start=1):
+    for step, idx in enumerate(steps[start:], start=start + 1):
         lr = lr_at(step - 1, total, settings.lr, settings.warmup_steps, settings.min_lr_ratio)
         for group in opt.param_groups:
             group["lr"] = lr
@@ -451,25 +543,172 @@ def train(model, examples: list, steps: list, settings: Settings, device, pad_id
             (loss / n_answer).backward()
             step_loss += loss.item() / n_answer
             tokens += int(mask.sum())
-        grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), settings.grad_clip))
+        grad_norm = float(torch.nn.utils.clip_grad_norm_(params, settings.grad_clip))
         opt.step()
         opt.zero_grad(set_to_none=True)
-        if step == 1:
+        if step == start + 1:
             ids, mask, labels = (t.to(device) for t in probe)
             answer_loss(model, ids, mask, labels)[0].backward()
             opt.zero_grad(set_to_none=True)
-        seconds = time.time() - start
+        seconds = time.time() - t0
         history.append({"step": step, "loss": step_loss, "lr": lr, "grad_norm": grad_norm,
                         "tokens": tokens, "seconds": round(seconds, 2)})
         if step % log_every == 0 or step == len(steps):
-            left = seconds / step * (len(steps) - step)
+            left = seconds / (step - start) * (len(steps) - step)
             log(f"step {step}/{len(steps)}: loss {step_loss:.4f}, lr {lr:.2e}, "
                 f"{tokens / seconds:.0f} tokens/s, {seconds / 60:.1f} min, "
                 f"about {left / 60:.0f} min left")
         if on_checkpoint and step in checkpoint_at:
             on_checkpoint(step)
             model.train()
+        if on_state is not None and step < len(steps):
+            now = time.time()
+            late = deadline is not None and now >= deadline
+            if step in checkpoint_at or late or (state_every and now - last_state >= state_every):
+                on_state(step, opt, history)
+                last_state = time.time()
+                model.train()
+            if late:
+                log(f"stopping after step {step} of {len(steps)}: the time budget is used; "
+                    "continue with --resume")
+                break
     return history
+
+
+def attach_lora(model, settings: Settings):
+    """Freeze the model and add LoRA adapters (peft) to the linear layers named in
+    `settings.lora_targets`. The adapters train in float32 next to the frozen base; with
+    gradient checkpointing the inputs are made to carry gradients, since no frozen weight
+    upstream would."""
+    from peft import LoraConfig, get_peft_model
+
+    model.requires_grad_(False)
+    if getattr(model, "is_gradient_checkpointing", False):
+        model.enable_input_require_grads()
+    config = LoraConfig(r=settings.lora_rank, lora_alpha=settings.lora_alpha,
+                        lora_dropout=settings.lora_dropout,
+                        target_modules=list(settings.lora_targets), bias="none",
+                        task_type="CAUSAL_LM")
+    return get_peft_model(model, config)
+
+
+def write_adapter(model, base_repo: str, base_sha: str, out_dir, meta: dict) -> dict:
+    """Save a LoRA model's adapter as out_dir/model, with out_dir/finetune.json.
+
+    The folder holds adapter_model.safetensors (float32) and adapter_config.json, as peft
+    saves them, and base.json naming the base model by repository and commit, so its
+    model_id covers both the adapter and the base it belongs to. As with write_weights, the
+    folder stays `.partial` until the saved weights have been read back and match.
+    """
+    import json
+    from pathlib import Path
+
+    import torch
+    from peft import get_peft_model_state_dict
+    from safetensors.torch import save_file
+
+    from cabench.ablation import _check_read_back, _finish, _start
+
+    out_dir = Path(out_dir)
+    tensors = {name: t.detach().to(device="cpu", dtype=torch.float32).contiguous()
+               for name, t in get_peft_model_state_dict(model).items()}
+    partial = _start(out_dir)
+    model_out = partial / "model"
+    model.peft_config["default"].save_pretrained(model_out)
+    config_path = model_out / "adapter_config.json"
+    config = json.loads(config_path.read_text())
+    config["base_model_name_or_path"] = base_repo  # not this machine's cache path
+    config_path.write_text(json.dumps(config, indent=2, sort_keys=True))
+    (model_out / "base.json").write_text(json.dumps({"repo": base_repo, "sha": base_sha}))
+    save_file(tensors, model_out / "adapter_model.safetensors", metadata={"format": "pt"})
+    _check_read_back(model_out / "adapter_model.safetensors", tensors, out_dir, partial)
+    return _finish(partial, out_dir, meta, "finetune.json")
+
+
+def _state_folders(state_dir) -> tuple:
+    """A saved state's folder, and its `.partial` and `.old` companions."""
+    from pathlib import Path
+
+    state_dir = Path(state_dir)
+    return (state_dir, state_dir.with_name(state_dir.name + ".partial"),
+            state_dir.with_name(state_dir.name + ".old"))
+
+
+def save_state(state_dir, model, optimizer, progress: Callable[[float], dict]) -> None:
+    """Save what a run needs to continue into state_dir: the trainable weights at full
+    precision, the optimizer state and RNG states (state.pt), and the progress so far
+    (state.json). `progress(seconds)` returns the progress, given the seconds this save has
+    taken so far; it is called once state.pt is written, so it can count them.
+
+    It writes `<state_dir>.partial` and then swaps it in, so a job killed while saving
+    leaves the previous state whole (`load_state` falls back to `<state_dir>.old`). The
+    `.old` state is removed only once a newer one is in place: after a job killed between
+    the two renames it is the only complete state left.
+    """
+    import json
+    import shutil
+
+    import torch
+
+    started = time.time()
+    state_dir, partial, old = _state_folders(state_dir)
+    if partial.exists():
+        shutil.rmtree(partial)
+    partial.mkdir(parents=True)
+    rng = {"cpu": torch.get_rng_state()}
+    if torch.cuda.is_available():
+        rng["cuda"] = torch.cuda.get_rng_state_all()
+    weights = {name: p.detach() for name, p in model.named_parameters() if p.requires_grad}
+    torch.save({"weights": weights, "optimizer": optimizer.state_dict(), "rng": rng},
+               partial / "state.pt")
+    (partial / "state.json").write_text(json.dumps(progress(time.time() - started), indent=1))
+    if state_dir.exists():
+        if old.exists():
+            shutil.rmtree(old)
+        state_dir.rename(old)
+    partial.rename(state_dir)
+    if old.exists():
+        shutil.rmtree(old)
+
+
+def load_state(state_dir, model) -> tuple[dict, dict] | None:
+    """Load a state saved by `save_state` into `model` (its trainable weights) and return
+    (optimizer state, progress), or None when there is none. The weights are memory-mapped
+    and copied into place one at a time, so a large state does not need its size in RAM."""
+    import json
+
+    import torch
+
+    state_dir, _, old = _state_folders(state_dir)
+    for folder in (state_dir, old):
+        if (folder / "state.json").exists() and (folder / "state.pt").exists():
+            break
+    else:
+        return None
+    saved = torch.load(folder / "state.pt", map_location="cpu", mmap=True, weights_only=True)
+    params = dict(model.named_parameters())
+    names = {n for n, p in params.items() if p.requires_grad}
+    if set(saved["weights"]) != names:
+        raise ValueError(f"{folder} holds other weights than this model trains: "
+                         f"{len(names - set(saved['weights']))} missing, "
+                         f"{len(set(saved['weights']) - names)} extra")
+    with torch.no_grad():
+        for name, t in saved["weights"].items():
+            params[name].copy_(t)
+    torch.set_rng_state(saved["rng"]["cpu"])
+    if "cuda" in saved["rng"] and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(saved["rng"]["cuda"])
+    return saved["optimizer"], json.loads((folder / "state.json").read_text())
+
+
+def clear_state(state_dir) -> None:
+    """Delete a finished run's saved state, with any `.partial` or `.old` copy a killed save
+    left behind."""
+    import shutil
+
+    for folder in _state_folders(state_dir):
+        if folder.exists():
+            shutil.rmtree(folder)
 
 
 def checkpoint_tensors(model, specs: dict) -> dict:

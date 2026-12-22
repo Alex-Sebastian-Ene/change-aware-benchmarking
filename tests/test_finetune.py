@@ -1,10 +1,16 @@
+import contextlib
 import copy
+import importlib.util
 import json
+import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
@@ -14,11 +20,14 @@ from cabench.finetune import (  # noqa: E402
     Example,
     Settings,
     answer_loss,
+    attach_lora,
     checkpoint_steps,
     checkpoint_tensors,
     clean_explanation,
+    device_map,
     encode_all,
     hold_out,
+    load_state,
     lr_at,
     medmcqa_rows,
     metamathqa_rows,
@@ -26,8 +35,10 @@ from cabench.finetune import (  # noqa: E402
     overlapping,
     plan_steps,
     read_table,
+    save_state,
     split_across,
     train,
+    write_adapter,
 )
 
 
@@ -291,6 +302,25 @@ def test_split_layers_train_like_the_whole_model(tied, checkpointing):
         assert torch.allclose(a.grad, b.grad, atol=1e-7), name
 
 
+@pytest.mark.parametrize("tied", [False, True])
+def test_device_map_splits_as_split_across_and_loads(tied, tmp_path):
+    # The real moves between GPUs are exercised on Iridis; here every "GPU" is the CPU.
+    tiny_model(tied, layers=4).save_pretrained(tmp_path)
+    config = transformers.AutoConfig.from_pretrained(tmp_path)
+    with torch.device("meta"):
+        empty = transformers.AutoModelForCausalLM.from_config(config)
+    for gpus, counts in ((2, [2, 2]), (3, [1, 2, 1])):
+        where = device_map(empty, gpus)
+        layers = [d for name, d in where.items() if name.startswith("model.layers.")]
+        assert [layers.count(g) for g in range(gpus)] == counts
+        assert where["lm_head"] == where["model.norm"] == (0 if tied else gpus - 1)
+    loaded = transformers.AutoModelForCausalLM.from_pretrained(
+        tmp_path, device_map=dict.fromkeys(where, "cpu"))
+    for a, b in zip(loaded.state_dict().values(), tiny_model(tied, layers=4).state_dict().values(),
+                    strict=True):
+        assert torch.equal(a, b)
+
+
 def test_training_lowers_the_loss_and_saves_on_schedule():
     model = tiny_model()
     tok = CharTokenizer()
@@ -343,3 +373,262 @@ def test_written_checkpoint_loads_with_the_trained_weights(tmp_path, tied):
     with pytest.raises(ValueError):
         write_weights(base, tmp_path / "ck2", wrong, {})
     assert not (tmp_path / "ck2").exists()
+
+
+def toy_examples():
+    examples, _ = encode_all(CharTokenizer(), ["q1\n", "q2\n", "q3\n", "q4\n"] * 2,
+                             ["aa", "bb", "cc", "dd"] * 2, max_tokens=16)
+    return examples
+
+
+def toy_settings(method="full", **kw):
+    return Settings(batch_size=4, micro_batch_tokens=16, max_tokens=16, lr=1e-2, warmup_steps=2,
+                    method=method, lora_rank=4, lora_alpha=8, **kw)
+
+
+def test_lora_settings_are_checked():
+    s = Settings.from_config({"train": {"method": "qlora", "lora_targets": ["q_proj", "v_proj"]}})
+    assert s.lora_targets == ("q_proj", "v_proj") and s.gpus == 1
+    for bad in ({"method": "dora"}, {"method": "qlora", "gpus": 2},
+                {"method": "lora", "lora_rank": 0}, {"method": "lora", "lora_targets": ()}):
+        with pytest.raises(ValueError):
+            Settings(**bad)
+
+
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_lora_trains_only_the_adapters(checkpointing):
+    pytest.importorskip("peft")
+    base = tiny_model()
+    before = {n: p.detach().clone() for n, p in base.named_parameters()}
+    if checkpointing:  # the frozen base passes no gradient on unless the inputs carry one
+        base.gradient_checkpointing_enable()
+    model = attach_lora(base, toy_settings("lora"))
+    trainable = [n for n, p in model.named_parameters() if p.requires_grad]
+    assert len(trainable) == 2 * 7 * 2 and all(".lora_" in n for n in trainable)
+    examples = toy_examples()
+    steps = plan_steps(len(examples), 4, seed=0) * 10
+    history = train(model, examples, steps, toy_settings("lora"), torch.device("cpu"), pad_id=0,
+                    log=lambda s: None)
+    assert history[-1]["loss"] < 0.95 * history[0]["loss"]
+    for n, p in model.get_base_model().named_parameters():
+        if ".lora_B" in n:  # zero at the start
+            assert p.abs().sum() > 0, n
+        elif ".lora_" not in n:
+            assert torch.equal(p, before[n.replace(".base_layer", "")]), n
+
+
+def test_adapter_checkpoint_loads_merged_into_its_base(tmp_path, monkeypatch):
+    pytest.importorskip("peft")
+    from cabench import ablation, ablation_scoring
+
+    base_dir = tmp_path / "base"
+    tiny_model().save_pretrained(base_dir)
+    monkeypatch.setattr(ablation, "base_snapshot", lambda repo, sha: base_dir)
+    model = attach_lora(tiny_model(), toy_settings("lora"))
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if ".lora_" in n:
+                p.add_(0.05)  # lora_B starts at zero, which would leave the base unchanged
+    record = write_adapter(model, "org/tiny", "abc123", tmp_path / "ck", {"variant": "ck"})
+    out = tmp_path / "ck" / "model"
+    assert record["model_id"] == model_id(out)
+    assert json.loads((out / "base.json").read_text()) == {"repo": "org/tiny", "sha": "abc123"}
+    config = json.loads((out / "adapter_config.json").read_text())
+    assert config["base_model_name_or_path"] == "org/tiny" and config["r"] == 4
+    assert write_adapter(model, "org/tiny", "def456", tmp_path / "ck2", {})["model_id"] != (
+        record["model_id"])  # the base it belongs to is part of what it is
+    with pytest.raises(FileExistsError):
+        write_adapter(model, "org/tiny", "abc123", tmp_path / "ck", {})
+
+    assert ablation_scoring.is_adapter(out) and not ablation_scoring.is_adapter(base_dir)
+    assert ablation_scoring.model_files_dir(out) == base_dir
+    loaded = ablation_scoring.load_model(out, "cpu", dtype="float32")
+    assert type(loaded) is transformers.Qwen2ForCausalLM
+    assert not any(p.requires_grad for p in loaded.parameters())
+    ids = torch.tensor([[5, 6, 7, 8, 9]])
+    model.eval()
+    with torch.no_grad():
+        assert torch.allclose(loaded(input_ids=ids).logits, model(input_ids=ids).logits,
+                              atol=1e-5)
+        assert not torch.allclose(loaded(input_ids=ids).logits,
+                                  tiny_model()(input_ids=ids).logits, atol=1e-3)
+
+
+class Killed(Exception):
+    pass
+
+
+@pytest.mark.parametrize("method", ["full", "lora"])
+def test_a_resumed_run_ends_where_an_unbroken_one_does(tmp_path, method):
+    if method != "full":
+        pytest.importorskip("peft")
+    settings, examples = toy_settings(method), toy_examples()
+    steps, cpu = plan_steps(len(examples), 4, seed=0) * 4, torch.device("cpu")
+    quiet = lambda s: None  # noqa: E731
+
+    def fresh():
+        model = tiny_model()
+        return model if method == "full" else attach_lora(model, settings)
+
+    whole = fresh()
+    unbroken = train(whole, examples, steps, settings, cpu, 0, log=quiet)
+    state = tmp_path / "resume"
+
+    def job(deadline=None, killed=False):
+        model = fresh()
+        resumed = load_state(state, model)
+        optimizer_state, done = resumed or (None, {"step": 0, "losses": []})
+
+        def on_state(step, optimizer, rows):
+            save_state(state, model, optimizer, lambda _: {
+                "step": step, "losses": done["losses"] + [r["loss"] for r in rows]})
+            if killed:
+                raise Killed
+
+        rows = []
+        with contextlib.suppress(Killed):
+            rows = train(model, examples, steps, settings, cpu, 0, log=quiet, start=done["step"],
+                         optimizer_state=optimizer_state, on_checkpoint=lambda step: None,
+                         checkpoint_at=[3], on_state=on_state, deadline=deadline)
+        return model, done["losses"] + [r["loss"] for r in rows]
+
+    assert load_state(state, fresh()) is None
+    job(killed=True)  # killed straight after saving its state at the step-3 checkpoint
+    assert json.loads((state / "state.json").read_text())["step"] == 3
+    job(deadline=0)  # out of time after its first step, step 4
+    assert json.loads((state / "state.json").read_text())["step"] == 4
+    model, losses = job()
+    assert losses == [r["loss"] for r in unbroken]
+    for (name, a), b in zip(whole.named_parameters(), model.parameters(), strict=True):
+        assert torch.equal(a, b), name
+    with pytest.raises(ValueError):  # a state holds the weights of one kind of run only
+        load_state(state, tiny_model() if method != "full" else attach_lora(tiny_model(),
+                                                                            toy_settings("lora")))
+
+
+def test_two_kills_while_saving_leave_a_state_to_resume_from(tmp_path, monkeypatch):
+    model = tiny_model()
+    optimizer = torch.optim.AdamW(model.parameters())
+    state = tmp_path / "resume"
+    save_state(state, model, optimizer, lambda _: {"step": 1})
+    rename = Path.rename
+
+    def killed_before_publishing(self, target):
+        if self.name == "resume.partial":
+            raise Killed
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", killed_before_publishing)
+    for step in (2, 3):  # each killed between setting the old state aside and the swap
+        with pytest.raises(Killed):
+            save_state(state, model, optimizer, lambda _, step=step: {"step": step})
+        assert load_state(state, tiny_model())[1]["step"] == 1
+    monkeypatch.undo()
+    save_state(state, model, optimizer, lambda seconds: {"step": 4, "seconds": seconds})
+    progress = load_state(state, tiny_model())[1]
+    assert progress["step"] == 4 and progress["seconds"] >= 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["resume"]
+
+
+def train_script():
+    path = Path(__file__).parents[1] / "scripts" / "finetune" / "train.py"
+    spec = importlib.util.spec_from_file_location("finetune_train_script", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("method", ["full", "lora"])
+def test_train_script_resumed_job_by_job_matches_one_job(tmp_path, monkeypatch, method):
+    if method != "full":
+        pytest.importorskip("peft")
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    words = [f"q{i}" for i in range(16)] + ["aa", "bb", "cc", "dd"]
+    vocab = {"<pad>": 0, "<eos>": 1, **{w: i + 2 for i, w in enumerate(words)}}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="<pad>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    base = tmp_path / "base"
+    tiny_model().to(torch.bfloat16).save_pretrained(base)
+    transformers.PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="<pad>",
+                                         eos_token="<eos>").save_pretrained(base)
+    data = tmp_path / "data"
+    data.mkdir()
+    rows = pd.DataFrame({"prompt": words[:16], "target": ["aa", "bb", "cc", "dd"] * 4})
+    rows.to_parquet(data / "train.parquet")
+    rows.head(4).to_parquet(data / "validation.parquet")
+    (data / "prepare.json").write_text(json.dumps({"dataset": "org/data", "dataset_sha": "d1"}))
+    config = tmp_path / "tiny.yaml"
+    config.write_text(yaml.safe_dump({
+        "name": "tiny", "base": {"repo": "org/tiny", "sha": "b1"},
+        "data": {"repo": "org/data", "sha": "d1", "subject": "health"},
+        "train": {"batch_size": 2, "micro_batch_tokens": 16, "max_tokens": 8, "lr": 1e-2,
+                  "warmup_steps": 2, "validation_examples": 4, "method": method,
+                  "lora_rank": 4, "lora_alpha": 8},
+        "checkpoints": [3, "end"]}))
+    script = train_script()
+    monkeypatch.setattr(script, "base_snapshot", lambda repo, sha: base)
+    # AutoTokenizer would go by the Qwen2 config and build Qwen's tokenizer instead.
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained",
+                        transformers.PreTrainedTokenizerFast.from_pretrained)
+
+    def run(out, *extra):
+        monkeypatch.setattr(sys, "argv", ["train.py", "--config", str(config), "--data",
+                                          str(data), "--out", str(out), "--device", "cpu",
+                                          *extra])
+        script.main()
+
+    run(tmp_path / "one")
+    # Each state save takes at least 0.15 s, so its time shows in the totals.
+    save = torch.save
+    monkeypatch.setattr(torch, "save", lambda *a, **k: (time.sleep(0.15), save(*a, **k))[1])
+    jobs = 0
+    while not (tmp_path / "parts" / "tiny" / "run.json").exists():
+        run(tmp_path / "parts", "--resume", "--stop-after", "1e-9")  # one step each
+        jobs += 1
+        if jobs == 1:
+            with pytest.raises(SystemExit, match="--resume"):
+                run(tmp_path / "parts")
+            # The state this stopped job left counts the time it took to save.
+            saved = json.loads((tmp_path / "parts" / "tiny" / "resume" / "state.json")
+                               .read_text())
+            assert saved["seconds_saving"] >= 0.1
+        if jobs == 7:  # a save killed midway, which no later save clears
+            (tmp_path / "parts" / "tiny" / "resume.partial").mkdir()
+        assert jobs <= 8
+    assert jobs == 8
+    run(tmp_path / "parts", "--resume")  # finished: nothing to do
+    with pytest.raises(SystemExit, match="never overwritten"):
+        run(tmp_path / "parts")
+
+    one, parts = tmp_path / "one" / "tiny", tmp_path / "parts" / "tiny"
+    cols = ["step", "loss", "lr", "grad_norm", "tokens"]
+    pd.testing.assert_frame_equal(pd.read_csv(one / "log.csv")[cols],
+                                  pd.read_csv(parts / "log.csv")[cols])
+    lineage = [pd.read_csv(d / "lineage.csv") for d in (one, parts)]
+    pd.testing.assert_frame_equal(*(x[["variant", "model_id", "parent_id", "step"]]
+                                    for x in lineage))
+    assert lineage[0].variant.tolist() == ["tiny-step3", "tiny-step8"]
+    assert set(lineage[1].method) == {method}
+    assert lineage[0].parent_id.tolist() == ["b1", lineage[0].model_id[0]]
+    runs = [json.loads((d / "run.json").read_text()) for d in (one, parts)]
+    assert runs[0]["validation_loss"] == runs[1]["validation_loss"]
+    assert [s["to_step"] for s in runs[1]["segments"]] == list(range(1, 9))
+    assert [s["from_step"] for s in runs[0]["segments"]] == [0]
+    assert runs[1]["seconds_saving"] >= 7 * 0.15  # each stopped job's last state save
+    assert not any(p.name.startswith("resume") for d in (one, parts) for p in d.iterdir())
+    if method != "full":
+        assert (parts / "tiny-step8" / "model" / "adapter_model.safetensors").exists()
+
+
+@pytest.mark.parametrize("stored", ["float16", "float32", "bfloat16"])
+def test_full_training_starts_from_the_stored_weights_exactly(tmp_path, stored):
+    base = tiny_model()
+    with torch.no_grad():
+        for p in base.parameters():
+            p.add_(torch.rand_like(p) * 1e-3)  # values that bfloat16 would round
+    base.to(getattr(torch, stored)).save_pretrained(tmp_path)
+    saved = transformers.Qwen2ForCausalLM.from_pretrained(tmp_path, dtype="auto")
+    model = train_script().load_for_training(tmp_path, torch.device("cpu"), Settings())
+    for (name, a), b in zip(saved.named_parameters(), model.parameters(), strict=True):
+        assert b.dtype == torch.float32 and torch.equal(a.float(), b), name
