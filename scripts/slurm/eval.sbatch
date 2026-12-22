@@ -4,8 +4,8 @@
 #SBATCH --nodes=1
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=32G
-#SBATCH --time=02:00:00
+#SBATCH --mem=16G
+#SBATCH --time=01:00:00
 #SBATCH --output=/scratch/%u/eval_logs/%x-%j.log
 set -euo pipefail
 
