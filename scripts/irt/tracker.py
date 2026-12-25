@@ -16,6 +16,7 @@ Options: ks=100,200, seeds=3, name=<output>, and three that test what is needed 
 """
 
 import sys
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -43,6 +44,8 @@ from cabench.track import (
 
 THREADS = 6
 RUN = ["fold", "run", "seed", "k"]
+SOURCES = ("pro", "built_pro_dev", "built_pro_fresh", "team_pro", "ladders_pro",
+           "ladders_pro_final")  # fmt: skip
 
 
 def prepare(fold):
@@ -163,10 +166,11 @@ def follow(fold, learned, ks, seeds):
         (run, lineage, base, checkpoints), k, seed = job
         answers = Y[[index[c] for c in checkpoints]]
         truth = {t: (answers - Y[index[base]]) @ w / w.sum() for t, w in targets.items()}
-        rng = np.random.default_rng([seed, index[base], 1])
+        own = zlib.crc32(run.encode())  # runs from the same base get different questions
+        rng = np.random.default_rng([seed, own, 1])
         y_base = Y[index[base]].astype(float)
         plain = [random_change(y, y_base, k, codes, targets, rng) for y in answers]
-        rng = np.random.default_rng([seed, index[base]])
+        rng = np.random.default_rng([seed, own])
         known = Y[index[public.get(base, base)]]
         rows = estimated(fold, prior, codes, targets, known, answers, k, rng, bank, problems[base])
         rows = correct_rows(rows[0], corrections[k])
@@ -186,19 +190,23 @@ def follow(fold, learned, ks, seeds):
 
 def as_live(rows, reach=15):
     """Saved rows with the look back over earlier checkpoints (cabench.track.follow_run): only
-    checkpoints up to t are used for t, so the rows are what a live run would have given."""
+    checkpoints up to t are used for t, so the rows are what a live run would have given.
+    `expected` stays the checkpoint's own, as there."""
     if not rows.step.max():
         return rows.assign(seen=rows.unbiased, seen_var=rows.sample_var)
     rows = rows.sort_values([*RUN, "target", "step"], ignore_index=True)
     values = np.zeros((len(rows), len(LOOK_BACK)))
     for _, g in rows.groupby([*RUN, "target"]):
         values[g.index] = np.column_stack(attend(g, run_attention(g.alone_overall, reach)))
-    rows = rows.assign(expected_alone=rows.expected, **dict(zip(LOOK_BACK, values.T, strict=True)))
-    return pd.concat([smooth_run(g, reach) for _, g in rows.groupby(RUN)])
+    alone = rows.expected
+    rows = rows.assign(**dict(zip(LOOK_BACK, values.T, strict=True)))
+    return pd.concat([smooth_run(g, reach) for _, g in rows.groupby(RUN)]).assign(expected=alone)
 
 
 def folds_of(source):
     """The folds of a source by name."""
+    if source not in SOURCES:
+        raise ValueError(f"unknown source {source!r}, use one of {', '.join(SOURCES)}")
     if source == "pro":
         return pro_data.pro()
     if source.startswith("built_pro"):

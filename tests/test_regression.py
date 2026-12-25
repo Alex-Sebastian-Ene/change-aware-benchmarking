@@ -1,9 +1,12 @@
 import numpy as np
 import pandas as pd
+import pytest
 from scipy.special import expit
 
-from cabench.changespace import correction_inputs
-from cabench.regression import add_regression, regress
+pytest.importorskip("sklearn")
+
+from cabench.changespace import correction_inputs  # noqa: E402
+from cabench.regression import add_regression, regress  # noqa: E402
 
 
 def bank(n_models, n_items, rng):

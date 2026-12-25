@@ -31,20 +31,25 @@ def difference_change(y_child, y_parent, p, known, sample, strata, weight, p_par
     """(change, se) for target weights: known items exact, the rest predicted by p and
     corrected by the residuals on `sample`, a stratified random sample of the rest.
 
-    p_parent predicts the parent too, if it has only answered the known items and the sample."""
+    p_parent predicts the parent too, if it has only answered the known items and the sample.
+
+    A stratum with one sampled item takes its variance from all of the sample. One with none keeps
+    its predictions, and is as uncertain as if one item had checked them."""
     p_parent = y_parent if p_parent is None else p_parent
     w = np.asarray(weight, dtype=float) / np.sum(weight)
     rest = ~known
     total = w[known] @ (y_child - y_parent)[known] + w[rest] @ (p - p_parent)[rest]
-    r = w * (y_child - p - (y_parent - p_parent))
-    pooled = r[sample].var(ddof=1) if len(sample) > 1 else 0.0
+    miss = y_child - p - (y_parent - p_parent)
+    r = w * miss
+    pooled = miss[sample].var(ddof=1) if len(sample) > 1 else 0.0
     variance = 0.0
     for h in np.unique(strata[rest]):
-        size = (rest & (strata == h)).sum()
-        s = sample[strata[sample] == h]
+        here = rest & (strata == h)
+        size, s = here.sum(), sample[strata[sample] == h]
+        v = r[s].var(ddof=1) if len(s) > 1 else pooled * np.mean(w[here] ** 2)
         if len(s) == 0:
-            continue  # shortcut: a stratum not yet sampled keeps its predictions uncorrected
+            variance += size**2 * v
+            continue
         total += size * r[s].mean()
-        v = r[s].var(ddof=1) if len(s) > 1 else pooled
         variance += size**2 * (1 - len(s) / size) * v / len(s)
     return total, np.sqrt(variance)

@@ -144,11 +144,10 @@ def power_allocation(strata, k, power=0.5):
     labels, sizes = np.unique(strata, return_counts=True)
     raw = k * sizes**power / (sizes**power).sum()
     n = np.minimum(np.floor(raw).astype(int), sizes)
-    for i in np.argsort(-(raw - np.floor(raw))):
-        if n.sum() >= k:
-            break
-        if n[i] < sizes[i]:
-            n[i] += 1
+    while n.sum() < min(k, sizes.sum()):  # again if a stratum is smaller than its share
+        for i in np.argsort(-(raw - np.floor(raw))):
+            if n.sum() < k and n[i] < sizes[i]:
+                n[i] += 1
     return dict(zip(labels.tolist(), n.tolist(), strict=True))
 
 

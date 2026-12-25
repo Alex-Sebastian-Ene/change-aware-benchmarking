@@ -2,14 +2,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from cabench.areas import (
+pytest.importorskip("sklearn")
+
+from cabench.areas import (  # noqa: E402
     area_report,
     call,
     dimension_name,
     learn_areas,
     moved_alone,
 )
-from cabench.track import OVERALL
+from cabench.track import OVERALL  # noqa: E402
 
 SIZES = {"maths": 300, "physics": 300, "history": 100, "law": 100}
 NAMES = list(SIZES)
