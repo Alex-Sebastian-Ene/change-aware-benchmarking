@@ -21,6 +21,7 @@ from cabench.pairs import (
     paired_change,
     parent_context,
     parent_design,
+    power_allocation,
     predict_child,
 )
 
@@ -464,3 +465,8 @@ def test_parent_design_does_not_depend_on_the_child():
     flipped = {**problem, "y_child": 1 - problem["y_child"]}
     assert len(set(items)) == 30
     assert np.array_equal(items, parent_design(flipped, shifts, 30))
+
+
+def test_a_panel_has_k_items_when_a_stratum_is_smaller_than_its_share():
+    assert power_allocation(np.repeat([0, 1], [5, 995]), 100, 0) == {0: 5, 1: 95}
+    assert power_allocation(np.repeat([0, 1, 2], [3, 40, 957]), 300, 0) == {0: 3, 1: 40, 2: 257}

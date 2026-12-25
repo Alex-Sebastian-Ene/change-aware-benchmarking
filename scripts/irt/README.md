@@ -240,7 +240,7 @@ the parent on the unasked questions, so the parent's misfit to the item model ca
 version that came closest to the tracker's own design is the half design with `paired=1`:
 
 ```bash
-uv run --group irt python scripts/irt/tracker_mbat_half.py team_pro ks=100,200,500 seeds=3 paired=1 name=team_pro_mbathalfpaired
+uv run --group irt --group matrix python scripts/irt/tracker_mbat_half.py team_pro ks=100,200,500 seeds=3 paired=1 name=team_pro_mbathalfpaired
 ```
 
 Choosing the questions is spread over the available CPUs with forked processes, so on Windows

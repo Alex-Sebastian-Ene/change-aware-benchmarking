@@ -118,6 +118,8 @@ def questions(problem, prior, strata, targets, k, n_checkpoints, rng, power=0.0,
     available[panel] = False
     if among is not None:
         available = ~everything
+    if available.sum() < n_sample:
+        raise ValueError(f"{available.sum()} questions are left to draw {n_sample} at random from")
     samples = []
     while len(samples) < n_checkpoints:
         order = audit_order(strata, available, rng, n_checkpoints * n_sample, power)
@@ -313,7 +315,8 @@ def follow_run(
     """The tracker's rows for one run: checkpoint_rows with `change`, the final estimate.
 
     bank is cabench.regression's, if the corrections have learned from it too.
-    `alone` is the estimate that does not look back and `expected_alone` its expected error.
+    `alone` is the estimate that does not look back and `expected` its expected error. The one that
+    attend and smooth_run give shrinks along a run, but the checkpoints share errors that do not.
     Only checkpoints up to t are used for t, so the rows are what a live run would have given.
     """
     rows = checkpoint_rows(problem, prior, answers, panel, samples, targets, strata)
@@ -321,8 +324,9 @@ def follow_run(
         y_base = problem["y_parent"]
         rows = add_regression(rows, bank, y_base, answers, panel, samples, targets)
     rows = correct_rows(rows, corrections)
-    rows = rows.assign(alone=rows.change, expected_alone=rows.expected, seen=0.0, seen_var=0.0)
+    expected = rows.expected
+    rows = rows.assign(alone=rows.change, seen=0.0, seen_var=0.0)
     weights = run_attention(rows[rows.target == OVERALL].learned, reach)
     for _, g in rows.groupby("target"):
         rows.loc[g.index, LOOK_BACK] = np.column_stack(attend(g, weights))
-    return smooth_run(rows, reach)
+    return smooth_run(rows, reach).assign(expected=expected)

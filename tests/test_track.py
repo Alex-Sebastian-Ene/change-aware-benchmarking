@@ -3,14 +3,17 @@ import pandas as pd
 import pytest
 from scipy.special import expit
 
-from cabench.design import infer_theta, parameter_context
-from cabench.sampling import difference_change
-from cabench.track import (
+pytest.importorskip("sklearn")
+
+from cabench.design import infer_theta, parameter_context  # noqa: E402
+from cabench.sampling import audit_order, difference_change  # noqa: E402
+from cabench.track import (  # noqa: E402
     OVERALL,
     ask_base,
     attend,
     capability_targets,
     checkpoint_rows,
+    correct_rows,
     fit_ability,
     follow_run,
     learn_corrections,
@@ -63,6 +66,13 @@ def test_random_questions_are_new_every_time(world):
     panel, samples = questions(problem, prior, codes, targets, 60, 12, rng)
     asked = np.concatenate([panel, *samples])
     assert len(panel) == 30 and len(asked) == len(set(asked)) == 30 + 12 * 30
+
+
+def test_too_few_questions_for_a_checkpoint_are_an_error(world):
+    problem, prior, _, _, codes = world
+    targets, rng = capability_targets(BENCHMARK), np.random.default_rng(0)
+    with pytest.raises(ValueError, match="20 questions are left"):  # it used to search for ever
+        questions(problem, prior, codes, targets, 60, 2, rng, among=np.arange(20))
 
 
 def rows_of(world, answers, seed=0):
@@ -142,6 +152,8 @@ def test_follow_run_gives_what_a_live_run_would(world):
     full = follow_run(problem, prior, corrections, run, *setup)
     half = follow_run(problem, prior, corrections, run[:6], panel, samples[:6], *setup[2:])
     pd.testing.assert_frame_equal(full[full.step < 6], half)
+    own = correct_rows(checkpoint_rows(problem, prior, run, *setup), corrections)
+    assert np.allclose(full.expected, own.expected, atol=0)  # looking back does not shrink it
     truth = np.average(run - base, weights=targets[OVERALL], axis=1)
     overall = full[full.target == OVERALL]
     assert np.abs(overall.change.to_numpy() - truth).mean() < 0.04
@@ -191,3 +203,16 @@ def test_the_paired_estimate_is_the_same_when_the_base_is_known():
     args = known, sample, strata, np.ones(90)
     assert np.allclose(difference_change(y, y_base, p, *args),
                        difference_change(y, y_base, p, *args, y_base))  # fmt: skip
+
+
+def test_a_stratum_with_one_answer_or_none_is_not_taken_as_exact():
+    rng, strata = np.random.default_rng(1), np.repeat(np.arange(10), 100)
+    y, y_base, first = (rng.random(1000) < 0.3) * 1.0, np.zeros(1000), (strata == 0) * 1.0
+    nothing, found = np.zeros(1000, dtype=bool), []
+    for _ in range(500):
+        one_each = audit_order(strata, ~nothing, rng, 10, 0.0)
+        found.append(difference_change(y, y_base, y_base, nothing, one_each, strata, first))
+    change, se = np.array(found).T
+    assert 0.8 < np.sqrt(np.mean(se**2)) / change.std() < 1.2
+    others = audit_order(strata, strata > 0, rng, 90, 0.0)
+    assert difference_change(y, y_base, y_base, nothing, others, strata, first)[1] > 0.3
