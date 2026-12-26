@@ -1,0 +1,32 @@
+# Health fine-tune of Yi-1.5-34B with QLoRA: the data, method, settings and checkpoint steps of
+# mistral-small-24b-health-medmcqa-qlora, on a base of another family.
+#
+# It is a hidden run for the change tracker, which nothing may be tuned on.
+name: yi1.5-34b-health-medmcqa-qlora
+base:
+  repo: 01-ai/Yi-1.5-34B  # Apache-2.0
+  sha: 58a29f6dca2a4eda38821c086c29c1906114aabb  # the Hub's main branch on 26 Dec 2026
+data:
+  adapter: medmcqa
+  repo: openlifescienceai/medmcqa  # Apache-2.0; Indian medical entrance exam questions
+  sha: 91c6572c454088bf71b679ad90aa8dffcd0d5868
+  subject: health  # the MMLU-Pro category the run aims at
+  drop_subjects: [Dental]  # MMLU-Pro has no dental questions
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-4
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  method: qlora  # 4-bit frozen base, LoRA adapters (cabench.finetune.attach_lora)
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+checkpoints: [50, 150, 500, 1500, end]
