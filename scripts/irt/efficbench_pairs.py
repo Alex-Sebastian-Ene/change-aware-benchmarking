@@ -3,8 +3,9 @@
 efficbench_lineage.csv lists each link and its evidence (Hub base_model metadata, or the
 child's name or card naming its parent). `fine-tuned` and `version step` rows are tested;
 `related` rows only keep relatives in the same fold. Merges, re-uploads and ambiguous names
-are left out, and no pair was picked by how it scored. Parents added by
-efficbench_parents.py are used when present, and pairs missing either model are skipped.
+are left out, and no pair was picked by how it scored. `related` also holds the fine-tunes
+that have no full-precision run here, for the model or its base: their evidence says so. Parents
+added by efficbench_parents.py are used when present, and pairs missing either model are skipped.
 
 Run: uv run --group irt python scripts/irt/efficbench_pairs.py
 """
@@ -43,12 +44,15 @@ def lineage_groups(names, families, links):
 
 
 def load_with_parents():
-    """Responses, model names, items and output folder name, plus downloaded parents."""
+    """Responses, model names, items and output folder name, plus downloaded parents, which
+    replace a row of the matrix with the same name."""
     Y, models, items = load()
     names, out = models.model_id.to_numpy(), "efficbench_mmlu"
     if (PARENTS / "responses.npy").exists():
-        Y = np.vstack([Y, np.load(PARENTS / "responses.npy")])
-        names = np.r_[names, pd.read_csv(PARENTS / "models.csv").model_id.to_numpy()]
+        added = pd.read_csv(PARENTS / "models.csv").model_id.to_numpy()
+        kept = ~np.isin(names, added)
+        Y = np.vstack([Y[kept], np.load(PARENTS / "responses.npy")])
+        names = np.r_[names[kept], added]
         out = "efficbench_mmlu_extended"
     return Y.astype(np.float32), names, items, out
 

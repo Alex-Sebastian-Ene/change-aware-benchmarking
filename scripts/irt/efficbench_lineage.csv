@@ -8,7 +8,7 @@ Mihaiii/Pallas-0.5-LASER-0.4,Mihaiii/Pallas-0.5-LASER-0.3,hub base_model,fine-tu
 ehartford/Samantha-1.11-CodeLlama-34b,NousResearch/CodeLlama-34b-hf,parent named in child,fine-tuned
 ehartford/WizardLM-1.0-Uncensored-CodeLlama-34b,NousResearch/CodeLlama-34b-hf,parent named in child,fine-tuned
 argilla/notus-7b-v1,alignment-handbook/zephyr-7b-sft-full,hub base_model,fine-tuned
-qblocks/codellama_7b_DolphinCoder,codellama/CodeLlama-7b-hf,hub base_model,fine-tuned
+qblocks/codellama_7b_DolphinCoder,codellama/CodeLlama-7b-hf,hub base_model; base run in 4 bits only,related
 OpenBuddyEA/openbuddy-llama-30b-v7.1-bf16,huggingface/llama-30b,parent named in child,fine-tuned
 upstage/llama-65b-instruct,huggingface/llama-65b,parent named in child,fine-tuned
 DevaMalla/llama_7b_lora,huggingface/llama-7b,parent named in child,fine-tuned
@@ -24,8 +24,8 @@ CHIH-HUNG/llama-2-13b-FINETUNE3_3.3w-r8-gate_up_down,meta-llama/Llama-2-13b-hf,p
 CHIH-HUNG/llama-2-13b-FINETUNE4_3.8w-r8-q_k_v_o,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
 CHIH-HUNG/llama-2-13b-FINETUNE4_3.8w-r8-q_k_v_o_gate_up_down,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
 CHIH-HUNG/llama-2-13b-FINETUNE5_4w-r4-q_k_v_o,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
-CHIH-HUNG/llama-2-13b-huangyt_FINETUNE2_3w,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
-CHIH-HUNG/llama-2-13b-huangyt_Fintune_1_17w-q_k_v_o_proj,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
+CHIH-HUNG/llama-2-13b-huangyt_FINETUNE2_3w,meta-llama/Llama-2-13b-hf,parent named in child; precision unknown,related
+CHIH-HUNG/llama-2-13b-huangyt_Fintune_1_17w-q_k_v_o_proj,meta-llama/Llama-2-13b-hf,parent named in child; precision unknown,related
 Expert68/llama2_13b_instructed_version2,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
 Secbone/llama-2-13B-instructed,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
 Undi95/Llama2-13B-no_robots-alpaca-lora,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
@@ -38,7 +38,7 @@ rombodawg/LosslessMegaCoder-llama2-13b-mini,meta-llama/Llama-2-13b-hf,parent nam
 shareAI/bimoGPT-llama2-13b,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
 wei123602/llama2-13b-FINETUNE3_TEST,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
 zyh3826/llama2-13b-ft-openllm-leaderboard-v1,meta-llama/Llama-2-13b-hf,parent named in child,fine-tuned
-OpenAssistant/llama2-70b-oasst-sft-v10,meta-llama/Llama-2-70b-hf,parent named in child,fine-tuned
+OpenAssistant/llama2-70b-oasst-sft-v10,meta-llama/Llama-2-70b-hf,parent named in child; run in 4 bits,related
 Harshvir/Llama-2-7B-physics,meta-llama/Llama-2-7b-hf,parent named in child,fine-tuned
 beaugogh/Llama2-7b-openorca-mc-v2-dpo,meta-llama/Llama-2-7b-hf,parent named in child,fine-tuned
 clibrain/Llama-2-7b-ft-instruct-es,meta-llama/Llama-2-7b-hf,parent named in child,fine-tuned
@@ -46,20 +46,20 @@ davzoku/cria-llama2-7b-v1.3,meta-llama/Llama-2-7b-hf,parent named in child,fine-
 maximuslee07/llama-2-7b-rockwell-final,meta-llama/Llama-2-7b-hf,parent named in child,fine-tuned
 mncai/Llama2-7B-guanaco-1k,meta-llama/Llama-2-7b-hf,parent named in child,fine-tuned
 rombodawg/LosslessMegaCoder-llama2-7b-mini,meta-llama/Llama-2-7b-hf,parent named in child,fine-tuned
-togethercomputer/Llama-2-7B-32K-Instruct,meta-llama/Llama-2-7b-hf,parent named in child,fine-tuned
+togethercomputer/Llama-2-7B-32K-Instruct,meta-llama/Llama-2-7b-hf,parent named in child; run in 8 bits,related
 Locutusque/Orca-2-13B-no_robots,microsoft/Orca-2-13b,hub base_model,fine-tuned
 Locutusque/Orca-2-13b-SFT-v6,microsoft/Orca-2-13b,hub base_model,fine-tuned
 Mihaiii/Pallas-0.2,migtissera/Tess-34B-v1.4,hub base_model,fine-tuned
 Dans-DiscountModels/Dans-07YahooAnswers-7b,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
 HenryJJ/Instruct_Mistral-7B-v0.1_Dolly15K,mistralai/Mistral-7B-v0.1,parent named in child,fine-tuned
-HuggingFaceH4/zephyr-7b-beta,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
+HuggingFaceH4/zephyr-7b-beta,mistralai/Mistral-7B-v0.1,hub base_model; run in 8 bits,related
 Intel/neural-chat-7b-v3-1,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
 Locutusque/Rhino-Mistral-7B,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
 PocketDoc/Dans-AdventurousWinds-7b,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
 TokenBender/pic_7B_mistral_Full_v0.1,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
 Zangs3011/mistral_7b_DolphinCoder,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
 abacusai/Fewshot-Metamath-OrcaVicuna-Mistral,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
-abdulrahman-nuzha/finetuned-Mistral-5000-v1.0,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
+abdulrahman-nuzha/finetuned-Mistral-5000-v1.0,mistralai/Mistral-7B-v0.1,hub base_model; run in 4 bits,related
 acrastt/kalomaze-stuff,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
 akjindal53244/Mistral-7B-v0.1-Open-Platypus,mistralai/Mistral-7B-v0.1,parent named in child,fine-tuned
 alignment-handbook/zephyr-7b-sft-full,mistralai/Mistral-7B-v0.1,hub base_model,fine-tuned
