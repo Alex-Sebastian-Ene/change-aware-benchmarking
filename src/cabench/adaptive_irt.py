@@ -1,6 +1,8 @@
 """Adaptive IRT benchmarking, following Fluid Benchmarking
 (Hofmann et al., 2025, https://github.com/allenai/fluid-benchmarking).
 
+Owners: A. Chitnis, A. Vijaykrishnan
+
 This is the adaptive counterpart of irt.py (static subsets)
 Contains the following functions:
     fit_2pl           fit a, b (and training thetas) on known models - get forzen after they're computed
@@ -8,7 +10,7 @@ Contains the following functions:
       select_mfi        next item = most Fisher information at the current theta
       ability_estimate  MAP theta (N(0, 1) prior) from the answers so far
 
-Everything except fit_2pl (see todo at the end of file) follows the Fluid repo 
+Everything except fit_2pl follows the Fluid repo 
     (fluid_benchmarking/engine.py, estimators.py and irt_utils.py). 
 
 Used by scripts/irt/adaptive_run_experiment.py, which loads the response matrix
@@ -209,15 +211,3 @@ def run_fluid(responses, a, b, start_ability, n_max, select=None, estimate=None)
         items.append(idx)
         abilities.append(theta)
     return abilities, items
-
-
-# TODO: replace fit_2pl with Fluid's own fit (which is a hierarchical Bayesian 2PL with py-irt)
-# Before swapping, check py-irt's training defaults (optimizer, learning rate and decay, how
-# best_params is picked) - this is not in the Fluid repo
-# Knock-on changes:
-#   - a > 0 is guaranteed, so the A_MIN clamp in fit_2pl never triggers: remove it and A_MIN.
-#   - The orientation flip in fit_2pl is no longer needed (a > 0 fixes the direction).
-#   - The theta standardisation in fit_2pl is ours, not Fluid's: decide whether to keep it.
-#     Fluid uses the N(0, 1) prior without rescaling its fitted thetas.
-#   - Import Pyro instead of irt.fit_mirt, and add pyro-ppl to the irt dependency group.
-#   - Rerun the experiments; results from the two fits are not interchangeable.
