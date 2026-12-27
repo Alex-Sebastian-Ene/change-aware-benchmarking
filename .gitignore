@@ -17,6 +17,8 @@ data/processed/*
 results/
 *.parquet
 *.npz
+my_docs/*
+.DS_Store
 
 # Notebooks / editors
 .ipynb_checkpoints/
