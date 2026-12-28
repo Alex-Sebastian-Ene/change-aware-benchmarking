@@ -15,7 +15,7 @@ average:
   fine-tunes, or a large one, as between two public models that are far APART.
 
 No public model of the FAMILIES of the folder's bases is used. Subjects have the first model only.
-The bars of the whole benchmark are wider for a large change than for a small one (GROW).
+All bars are wider for a large change than for a small one (GROW).
 
 Run: uv run --group irt --group matrix python scripts/irt/tracker_confidence.py [folder ...]
 Without a folder it follows the past runs. Writes results/irt/tracker/confidence_<folder>.parquet, a
@@ -61,9 +61,10 @@ ITEM_ERROR = {100: 0.017, 200: 0.014}
 # fine-tunes of Llama 2 and Mistral, the second, for subjects, on our past runs.
 UNSEEN, UNSEEN_SUBJECT = 0.007, 0.015
 BARS = {"half80": 1.2816, "half95": 1.96}  # half an interval, in standard errors
-# The error of the whole benchmark's change also grows by this much of the change, because large
-# changes are missed by more, mostly read too small. Kept although a blind test did not show that
-# it helps by the rule set before (docs/decision-log.md, 2026-12-26).
+# The error of a change also grows by this much of the change, because large changes are missed by
+# more, mostly read too small. For the whole benchmark it is kept although a blind test did not show
+# that it helps by the rule set before (docs/decision-log.md, 2026-12-26). For subjects it was
+# chosen on fine-tunes whose results were known, and is not tested on new ones yet (2026-12-28).
 GROW = 0.2
 # Few past fine-tunes changed a lot, so alone they make the item model read large changes too small.
 # It therefore also expects, with this chance before it reads an answer, a change like that between
@@ -300,7 +301,8 @@ class Confidence:
                 s, m = np.sqrt(found.variance[OVERALL] + UNSEEN**2), ITEM_ERROR[r.k]
                 w, other = m**2 / (m**2 + s**2), items.change(base.right, right[asked], asked)
                 found.loc[OVERALL, "change"] = w * found.change[OVERALL] + (1 - w) * other
-                error[OVERALL] = np.hypot(w * s + (1 - w) * m, GROW * found.change[OVERALL])
+                error[OVERALL] = w * s + (1 - w) * m
+                error = np.hypot(error, GROW * found.change)
                 for bar, wide in BARS.items():
                     found[bar] = wide * error
                 found["verdict"] = verdict(found.change, found.half80)

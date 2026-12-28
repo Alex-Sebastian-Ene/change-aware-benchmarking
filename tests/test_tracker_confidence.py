@@ -131,8 +131,8 @@ def test_the_numbers_stay_the_same(world, confidence, monkeypatch):
     np.testing.assert_allclose(rows[["change", "half80"]], known, rtol=1e-3)
 
 
-def test_the_bars_of_the_whole_benchmark_grow_with_the_change(world, confidence, monkeypatch):
-    monkeypatch.setattr(tc.ItemModel, "change", lambda *_: -0.2)  # a large drop
+def test_all_bars_grow_with_the_change(world, confidence, monkeypatch):
+    monkeypatch.setattr(tc.ItemModel, "change", lambda *_: -0.2)  # a large drop of the whole
     grown = confidence.follow(tc.Runs(world), seeds=1)
     monkeypatch.setattr(tc, "GROW", 0)
     fixed = confidence.follow(tc.Runs(world), seeds=1)
@@ -140,9 +140,9 @@ def test_the_bars_of_the_whole_benchmark_grow_with_the_change(world, confidence,
     whole = grown.target == "overall"
     for bar, wide in tc.BARS.items():
         more = np.hypot(fixed[bar], wide * 0.2 * fixed.change)
-        np.testing.assert_allclose(grown[bar][whole], more[whole])
-        np.testing.assert_array_equal(grown[bar][~whole], fixed[bar][~whole])  # subjects
+        np.testing.assert_allclose(grown[bar], more)
     assert (grown.half80 > 1.1 * fixed.half80)[whole].all()
+    assert (grown.half80 > fixed.half80)[~whole].all()  # each subject with its own change
 
 
 def test_the_bars_are_as_wide_as_they_say(world, confidence):
