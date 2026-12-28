@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.special import expit
+from scipy.special import expit, logsumexp
 from scipy.stats import norm
 
 pytest.importorskip("sklearn")
@@ -124,10 +124,25 @@ def test_the_numbers_stay_the_same(world, confidence, monkeypatch):
     """Made with the code that gave our reported numbers. The fit of an item model is not quite
     the same on every computer, so its change is set to half a point here."""
     monkeypatch.setattr(tc.ItemModel, "change", lambda *_: 0.005)
+    monkeypatch.setattr(tc, "GROW", 0)  # the reported bars did not grow with the change
     rows = confidence.follow(tc.Runs(world), seeds=1).query("target == 'overall' and step == 1")
     assert rows.checkpoint.tolist() == [f"{b}-run-step150" for b in sorted(BASES)]
     known = [[-0.013604, 0.023044], [-0.006831, 0.022322], [-0.013035, 0.021716]]
     np.testing.assert_allclose(rows[["change", "half80"]], known, rtol=1e-3)
+
+
+def test_the_bars_of_the_whole_benchmark_grow_with_the_change(world, confidence, monkeypatch):
+    monkeypatch.setattr(tc.ItemModel, "change", lambda *_: -0.2)  # a large drop
+    grown = confidence.follow(tc.Runs(world), seeds=1)
+    monkeypatch.setattr(tc, "GROW", 0)
+    fixed = confidence.follow(tc.Runs(world), seeds=1)
+    np.testing.assert_array_equal(grown.change, fixed.change)
+    whole = grown.target == "overall"
+    for bar, wide in tc.BARS.items():
+        more = np.hypot(fixed[bar], wide * 0.2 * fixed.change)
+        np.testing.assert_allclose(grown[bar][whole], more[whole])
+        np.testing.assert_array_equal(grown[bar][~whole], fixed[bar][~whole])  # subjects
+    assert (grown.half80 > 1.1 * fixed.half80)[whole].all()
 
 
 def test_the_bars_are_as_wide_as_they_say(world, confidence):
@@ -178,6 +193,105 @@ def test_the_item_model_finds_a_known_change():
     found = model.change(base, now[asked], asked)
     assert abs(found - true) < 0.5 * abs(plain - true)
     assert model.change(base, now, np.arange(n)) == pytest.approx(true)
+
+
+@pytest.fixture(scope="module")
+def two_expectations():
+    """An item model whose past fine-tunes all moved a little, while its public models differ a
+    lot, and the chance of a right answer to every question at an ability."""
+    rng, n = np.random.default_rng(1), 2000
+    alpha, beta = rng.normal(0.8, 0.3, (n, 3)), rng.normal(0, 1, n)
+
+    def chance(ability):
+        return expit(ability @ alpha.T - beta)
+
+    public = rng.normal(0, 0.7, (60, 3))
+    parents, children = chance(public), chance(public + rng.normal(0, 0.05, (60, 3)))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tc.pro_data, "context", lambda *_: parameter_context(public, alpha, beta))
+        yield tc.ItemModel(parents, parents, children, "made-up"), chance
+
+
+def test_the_answers_choose_the_expectation(two_expectations, monkeypatch):
+    """A large change is read nearly as well as when only large ones are expected, and no change
+    nearly as well as when only small ones are."""
+    model, chance = two_expectations
+    rng, base = np.random.default_rng(2), chance(np.zeros((1, 3)))[0]
+    miss = {}
+    for size in (0, -0.6):
+        now, cases = chance(np.full((1, 3), size))[0], []
+        for _ in range(40):
+            asked = rng.permutation(len(base))[:100]
+            before, after = ((rng.random(len(base)) < c).astype(float) for c in (base, now))
+            cases.append((before, after[asked], asked, (after - before).mean()))
+        for large in (0, tc.LARGE, 1):
+            monkeypatch.setattr(tc, "LARGE", large)
+            miss[size, large] = np.mean([abs(model.change(*c) - true) for *c, true in cases])
+        monkeypatch.undo()
+    only_small, both, only_large = (miss[-0.6, large] for large in (0, tc.LARGE, 1))
+    assert both - only_large < 0.2 * (only_small - only_large)
+    only_small, both, only_large = (miss[0, large] for large in (0, tc.LARGE, 1))
+    assert both - only_small < 0.5 * (only_large - only_small)
+
+
+def test_without_a_chance_of_a_large_change_only_past_fine_tunes_count(
+    two_expectations, monkeypatch
+):
+    model, chance = two_expectations
+    base, now, asked = *chance(np.array([[0.0] * 3, [-0.3] * 3])).round(), np.arange(0, 2000, 20)
+    start = model.ability(base[None])[0]
+    ability = model.read(now[asked], asked, start, model.near)[0]
+    moved = np.subtract(*model.context["predict"](np.vstack([ability, start])))
+    moved[asked] = (now - base)[asked]
+    monkeypatch.setattr(tc, "LARGE", 0)
+    assert model.change(base, now[asked], asked) == pytest.approx(moved.mean())
+
+
+def test_how_well_an_expectation_fits_is_over_all_abilities(two_expectations):
+    """Checked by drawing abilities from the expectation."""
+    model, chance = two_expectations
+    rng, start, asked = np.random.default_rng(3), np.full(3, 0.2), np.arange(40)
+    answers = (rng.random(40) < chance(start[None] - 0.5)[0][asked]).astype(float)
+    for precision in (model.near, model.far):
+        drawn = rng.multivariate_normal(start, np.linalg.inv(precision), 200_000)
+        z = drawn @ model.context["alpha"][asked].T - model.context["beta"][asked]
+        known = logsumexp((answers * z - np.logaddexp(0, z)).sum(1)) - np.log(len(z))
+        assert model.read(answers, asked, start, precision)[1] == pytest.approx(known, abs=0.05)
+
+
+def test_large_changes_are_learned_from_pairs_far_apart(two_expectations):
+    model, chance = two_expectations
+    public = model.context["theta"]
+    score, ability = chance(public).mean(1), model.ability(chance(public))
+    gaps = {(i, j): abs(score[i] - score[j]) for i in range(60) for j in range(i)}
+    far = [ability[i] - ability[j] for (i, j), gap in gaps.items() if 0.05 <= gap <= 0.4]
+    assert min(gaps.values()) < 0.05 and max(gaps.values()) > 0.4  # so both limits matter
+    known = np.transpose(far) @ far / len(far)
+    np.testing.assert_allclose(np.linalg.inv(model.far), known, rtol=0.01, atol=0.01)
+
+
+def test_the_two_changes_are_averaged(two_expectations, monkeypatch):
+    """By how likely each expectation is once the answers are read."""
+    model, chance = two_expectations
+    base, now, asked = *chance(np.array([[0.0] * 3, [-0.2] * 3])).round(), np.arange(0, 2000, 20)
+    start, found = model.ability(base[None])[0], []
+    near, far = (model.read(now[asked], asked, start, p)[1] for p in (model.near, model.far))
+    odds = 0.4 / 0.6 * np.exp(far - near)
+    assert 0.1 < odds / (1 + odds) < 0.9  # so both count
+    for large in (0, 1, 0.4):
+        monkeypatch.setattr(tc, "LARGE", large)
+        found.append(model.change(base, now[asked], asked))
+    assert abs(found[1] - found[0]) > 0.01
+    assert found[2] == pytest.approx((found[0] + odds * found[1]) / (1 + odds))
+
+
+def test_public_models_must_differ(monkeypatch):
+    monkeypatch.setattr(
+        tc.pro_data, "context", lambda *_: parameter_context(np.eye(3), np.ones((8, 3)), np.ones(8))
+    )
+    alike = np.tile([0.0, 1.0], (3, 4))
+    with pytest.raises(ValueError, match="far enough apart"):
+        tc.ItemModel(alike, alike, alike, "alike")
 
 
 def test_a_base_is_known_by_its_name_on_hugging_face(world, confidence, tmp_path, monkeypatch):

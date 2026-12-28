@@ -11,9 +11,11 @@ average:
 - cabench.options reads how sure the checkpoint is. What that says about a change is learned from
   our past runs (PAST), most from those whose base is about as good, never from the tested base.
 - ItemModel reads right and wrong. It is the item model of MBAT (tracker_mbat.py), without its
-  choice of questions, and is learned from public models.
+  choice of questions, and is learned from public models. It expects a small change, as in past
+  fine-tunes, or a large one, as between two public models that are far APART.
 
 No public model of the FAMILIES of the folder's bases is used. Subjects have the first model only.
+The bars of the whole benchmark are wider for a large change than for a small one (GROW).
 
 Run: uv run --group irt --group matrix python scripts/irt/tracker_confidence.py [folder ...]
 Without a folder it follows the past runs. Writes results/irt/tracker/confidence_<folder>.parquet, a
@@ -33,6 +35,7 @@ import numpy as np
 import pandas as pd
 import pro_data
 from pro_data import FINETUNE, OUT, PRO_SUBJECTS, RAW
+from scipy.special import expit, logit
 
 from cabench.design import infer_theta
 from cabench.options import (
@@ -58,6 +61,15 @@ ITEM_ERROR = {100: 0.017, 200: 0.014}
 # fine-tunes of Llama 2 and Mistral, the second, for subjects, on our past runs.
 UNSEEN, UNSEEN_SUBJECT = 0.007, 0.015
 BARS = {"half80": 1.2816, "half95": 1.96}  # half an interval, in standard errors
+# The error of the whole benchmark's change also grows by this much of the change, because large
+# changes are missed by more, mostly read too small. Kept although a blind test did not show that
+# it helps by the rule set before (docs/decision-log.md, 2026-12-26).
+GROW = 0.2
+# Few past fine-tunes changed a lot, so alone they make the item model read large changes too small.
+# It therefore also expects, with this chance before it reads an answer, a change like that between
+# two public models of other families whose accuracies are APART. Chosen on older public
+# fine-tunes, then checked once on newer ones (docs/decision-log.md, 2026-12-27).
+LARGE, APART = 0.4, (0.05, 0.4)
 # The verdict: dropped or gained by more than CHANGED, or the same within SAME. With 100 or 200
 # questions no bar fits within one point, so the second limit is wider.
 CHANGED, SAME = 0.01, 0.02
@@ -115,27 +127,56 @@ def public_answers(families):
 
 class ItemModel:
     """How good a checkpoint is, from right and wrong, in the three dimensions of an item model of
-    the public models. It is expected near its base, as near as past fine-tunes were
-    to theirs. The change is what the model predicts for the checkpoint less what it predicts for
-    the base, except on the asked questions, where both answers are known."""
+    the public models. Two expectations are held of it: that it is as near its base as past
+    fine-tunes were to theirs, or, with the chance LARGE, as far as two public models whose
+    accuracies are APART. Each gives a change, and the asked answers decide how much each one
+    counts. The change is what the
+    model predicts for the checkpoint less what it predicts for the base, except on the asked
+    questions, where both answers are known."""
 
     def __init__(self, bank, parents, children, name):
         self.context = pro_data.context(bank, name)
-        moved = self.ability(children) - self.ability(parents)
-        moment = moved.T @ moved / len(moved)
-        ridge = 1e-3 * max(np.trace(moment) / len(moment), 1e-3)
-        self.precision = np.linalg.inv(moment + ridge * np.eye(len(moment)))
+        one, other = np.triu_indices(len(bank), 1)
+        score, ability = bank.mean(1, dtype=float), self.ability(bank)
+        apart = np.abs(score[one] - score[other])
+        far = (apart >= APART[0]) & (apart <= APART[1])
+        if not far.any():
+            raise ValueError(f"{name}: no two public models are far enough apart")
+        self.near = self.expected(self.ability(children) - self.ability(parents))
+        self.far = self.expected(ability[one[far]] - ability[other[far]])
 
     def ability(self, answers):
         """Of models that have answered everything."""
         return self.context["infer"](answers, np.arange(answers.shape[1]))
 
+    @staticmethod
+    def expected(moved):
+        """The precision of a normal distribution around the base, from known moves in ability."""
+        moment = moved.T @ moved / len(moved)
+        ridge = 1e-3 * max(np.trace(moment) / len(moment), 1e-3)
+        return np.linalg.inv(moment + ridge * np.eye(len(moment)))
+
+    def read(self, answers, asked, start, precision):
+        """(the checkpoint's most likely ability, the log-probability of its answers) under one
+        expectation. The second is over all abilities, by Laplace's approximation."""
+        alpha, beta = self.context["alpha"], self.context["beta"]
+        items = alpha, beta, self.context["theta"]
+        now = infer_theta(answers[None], asked, *items, prior=(start, precision))[0]
+        z, moved = alpha[asked] @ now - beta[asked], now - start
+        p = expit(z)
+        peak = (alpha[asked].T * (p * (1 - p))) @ alpha[asked] + precision
+        fit = (answers * z - np.logaddexp(0, z)).sum() - moved @ precision @ moved / 2
+        return now, fit + (np.linalg.slogdet(precision)[1] - np.linalg.slogdet(peak)[1]) / 2
+
     def change(self, base, answers, asked):
         """base has the base's answers to all questions, answers the checkpoint's to those asked."""
-        context, start = self.context, self.ability(base[None])[0]
-        items = context["alpha"], context["beta"], context["theta"]
-        now = infer_theta(answers[None], asked, *items, prior=(start, self.precision))
-        moved = np.subtract(*context["predict"](np.vstack([now, start])))
+        start = self.ability(base[None])[0]
+        (near, fit), (far, far_fit) = (
+            self.read(answers, asked, start, precision) for precision in (self.near, self.far)
+        )
+        large = expit(logit(LARGE) + far_fit - fit)  # the chance of a large one, answers read
+        near, far, before = self.context["predict"](np.vstack([near, far, start]))
+        moved = (1 - large) * near + large * far - before
         moved[asked] = answers - base[asked]
         return moved.mean()
 
@@ -258,7 +299,7 @@ class Confidence:
                 s, m = np.sqrt(found.variance[OVERALL] + UNSEEN**2), ITEM_ERROR[r.k]
                 w, other = m**2 / (m**2 + s**2), items.change(base.right, right[asked], asked)
                 found.loc[OVERALL, "change"] = w * found.change[OVERALL] + (1 - w) * other
-                error[OVERALL] = w * s + (1 - w) * m
+                error[OVERALL] = np.hypot(w * s + (1 - w) * m, GROW * found.change[OVERALL])
                 for bar, wide in BARS.items():
                     found[bar] = wide * error
                 found["verdict"] = verdict(found.change, found.half80)
