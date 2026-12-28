@@ -116,7 +116,8 @@ def public_answers(families):
     info = pd.read_parquet(RAW / "contents.parquet").drop_duplicates("fullname")
     info = info.set_index(info.fullname.str.replace("/", "__")).reindex(names).fillna("")
     about = info.index.to_series() + " " + info["Base Model"] + " " + info.Architecture
-    related = about.str.lower().str.contains("|".join(FAMILIES[f] for f in families)).to_numpy()
+    names_of = "|".join(FAMILIES[f] for f in families) or "(?!)"  # without a family, nothing
+    related = about.str.lower().str.contains(names_of).to_numpy()
     related, rng = set(lineage[related]), np.random.default_rng(0)
     bank = pro_data.bank_rows(lineage, related, rng)
     past = pairs[~pairs.lineage.isin(related)]

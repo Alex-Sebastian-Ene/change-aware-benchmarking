@@ -6,10 +6,12 @@ import pytest
 
 from cabench.options import (
     LETTERS,
+    Consensus,
     OptionBase,
     OptionModel,
     answered_right,
     bank_panel,
+    centred,
     grid,
     learn_options,
 )
@@ -198,3 +200,38 @@ def test_a_panel_does_not_ask_the_same_thing_twice():
     weights = [np.repeat([4.0, 3.0, 0.0], [20, 20, 40])]
     items = bank_panel(bank, bank[0], weights, np.zeros(80, int), 2, rng)
     assert items[0] < 20 <= items[1] < 40
+
+
+def test_a_panel_without_a_base_counts_all_models_the_same():
+    """As a base does that is equally far from all of them."""
+    rng = np.random.default_rng(0)
+    bank = (rng.random((60, 300)) < rng.random((60, 1))).astype(np.float32)
+    twice, strata = np.vstack([bank, 1 - bank]), np.arange(300) % 5
+    weights = [np.ones(300)]
+    alone = bank_panel(bank, None, weights, strata, 20, np.random.default_rng(1))
+    assert len(set(alone)) == 20 and np.bincount(strata[alone]).tolist() == [4] * 5
+    again = bank_panel(np.vstack([bank, bank]), None, weights, strata, 20, np.random.default_rng(1))
+    assert alone.tolist() == again.tolist()
+    assert len(bank_panel(twice, None, weights, strata, 20, np.random.default_rng(1))) == 20
+
+
+def test_a_consensus_of_one_model_is_that_model():
+    """But for the size of its log-probabilities, which is not comparable between models."""
+    ll, answer = new_base(np.random.default_rng(3))
+    ll = np.where(np.isfinite(ll), centred(ll, np.isfinite(ll)), np.nan)
+    one, base = Consensus([ll], answer, np.zeros((N, 2))), OptionBase(ll, answer)
+    np.testing.assert_allclose(one.level, base.level, atol=1e-9)
+    np.testing.assert_allclose(one.X[..., :-2], base.X, atol=1e-5)
+    assert one.X.shape[-1] == base.X.shape[-1] + 2 and not one.X[..., -2:].any()
+    assert one.step == base.step == STEP and (one.right == base.right).all()
+
+
+def test_a_very_sure_model_counts_no_more_in_a_consensus():
+    rng = np.random.default_rng(4)
+    ll, answer = new_base(rng)
+    other = new_child(rng, ll, answer, 0, 0.5)
+    plain, sure = (Consensus([ll, f * other], answer, np.zeros((N, 1))) for f in (1, 8))
+    assert np.corrcoef(plain.level[plain.ok], sure.level[sure.ok])[0, 1] == pytest.approx(1)
+    fewer = np.where(np.arange(LETTERS) == 0, np.nan, other)
+    with pytest.raises(ValueError, match="same options"):
+        Consensus([ll, fewer], answer, np.zeros((N, 1)))

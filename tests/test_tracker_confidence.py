@@ -347,6 +347,7 @@ def test_public_relatives_of_a_base_are_not_used(tmp_path, monkeypatch):
             for f in (("qwen",), ("olmo", "phi", "smol"))}  # fmt: skip
     assert left[("qwen",)] == [[2, 3, 4, 5, 6, 8], [3, 4], [8, 5]]
     assert left["olmo", "phi", "smol"] == [[0, 1, 3, 7, 8], [0, 3], [7, 8]]
+    assert len(public_answers(())[0]) == 9  # without a family nobody is a relative
 
 
 def test_every_base_has_a_family():

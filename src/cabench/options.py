@@ -38,10 +38,13 @@ def bank_panel(bank, y_base, weights, strata, k, rng):
     The questions are chosen one at a time (a pivoted Cholesky of the bank's covariance), from the
     stratum with the fewest so far. So every stratum gets the same number, and any beginning is a
     panel too. A question's noise is the variance of its answer, p (1 - p). Another rng gives other
-    CANDIDATES and so another panel."""
-    gap = np.abs(bank - y_base.astype(bank.dtype)).mean(1)
-    gap = gap - gap.min()
-    w = np.exp(-gap / np.quantile(gap, 0.25) / NEAR)
+    CANDIDATES and so another panel. Without a base (y_base is None) every model of the bank counts
+    the same."""
+    w = np.ones(len(bank))
+    if y_base is not None:
+        gap = np.abs(bank - y_base.astype(bank.dtype)).mean(1)
+        gap = gap - gap.min()
+        w = np.exp(-gap / np.quantile(gap, 0.25) / NEAR)
     w = w / w.sum()
     pool = np.sort(rng.permutation(len(strata))[:CANDIDATES])
     root, X = np.sqrt(w)[:, None].astype(np.float32), bank[:, pool]
@@ -128,6 +131,31 @@ class OptionBase:
         if not np.isfinite(ll[ok]).all():
             raise ValueError("an option of the base has no log-probability")
         return centred(np.asarray(ll, dtype=float), ok) - self.level[items]
+
+
+class Consensus(OptionBase):
+    """What several other models say on average, in the place of the base of a model without one.
+
+    lls has the log-probabilities of every one of them on the same questions. Each is centred and
+    brought to the same spread first, so that a very sure model does not count more. traits
+    (questions x any number) says what is known of the questions, such as how hard they are for
+    public models: a model may favour the right option more where these are high. Without them the
+    chosen questions of bank_panel mislead, since strong models do better on them than on others."""
+
+    def __init__(self, lls, answer, traits):
+        lls = [np.asarray(ll, dtype=float) for ll in lls]
+        ok = np.isfinite(lls[0])
+        if any((np.isfinite(ll) != ok).any() for ll in lls):
+            raise ValueError("the models do not have the same options")
+        levels = [centred(ll, ok) for ll in lls]
+        spreads = np.array([level[ok].std() for level in levels])
+        shared = np.exp(np.log(spreads).mean())
+        mean = sum(level * shared / s for level, s in zip(levels, spreads, strict=True)) / len(lls)
+        super().__init__(np.where(ok, mean, np.nan), answer)
+        self.step = float(np.median([grid(ll) for ll in lls]))  # the average has no grid itself
+        is_right = np.arange(LETTERS) == answer[:, None]
+        more = [centred(is_right * t[:, None], ok) for t in np.asarray(traits, dtype=float).T]
+        self.X = np.concatenate([self.X, np.stack(more, -1).astype(np.float32)], -1)
 
 
 def noise_slopes(F, z, ridge):
