@@ -1,0 +1,39 @@
+# Maths fine-tune of Qwen2.5-72B with QLoRA, next to qwen2.5-72b-health-medmcqa-qlora: the same
+# base, method, settings and checkpoint steps, with the data of qwen2.5-1.5b-maths-metamathqa.
+# So the two 72B runs differ only in subject, as the 1.5B health and maths runs do, and the
+# subject's effect on forgetting can be seen at both ends of the size range.
+#
+# MetaMathQA is sampled down to the health run's 173,872 examples. Its worked solutions are
+# longer, so each step takes about twice the tokens; at the health run's 31.7 s per step on
+# one A100 this run would take about 45 hours, which the timing run checks. Each checkpoint
+# saves only the adapter; scoring merges it into the bfloat16 base, as for the health run.
+# The base is already in the Iridis cache.
+name: qwen2.5-72b-maths-metamathqa-qlora
+base:
+  repo: Qwen/Qwen2.5-72B  # Qwen License
+  sha: 587cc4061cf6a7cc0d429d05c109447e5cf063af  # the model sha the leaderboard recorded
+data:
+  adapter: metamathqa
+  repo: meta-math/MetaMathQA  # MIT; rewrites of GSM8K and MATH training problems
+  sha: aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18
+  subject: math  # the MMLU-Pro category the run aims at
+  validation_holdout: 2000  # no validation split: hold out whole original problems
+  max_examples: 173872  # the health run's training size
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-4
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  method: qlora  # 4-bit frozen base, LoRA adapters (cabench.finetune.attach_lora)
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+checkpoints: [50, 150, 500, 1500, end]
