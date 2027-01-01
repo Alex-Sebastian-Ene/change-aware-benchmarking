@@ -29,7 +29,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from cabench.ablation import base_snapshot
+from cabench.ablation import base_snapshot, load_tokenizer
 from cabench.ablation_scoring import TARGETING_CSV, load_model, model_files_dir, peak_rss_gib
 from cabench.evaluation import (
     LOADERS,
@@ -93,7 +93,6 @@ def main() -> None:
     a = p.parse_args()
 
     import torch
-    from transformers import AutoTokenizer
 
     sets, formats = a.sets.split(","), a.formats.split(",")
     unknown = [s for s in sets if s not in LOADERS and s != "gsm8k"]
@@ -132,7 +131,7 @@ def main() -> None:
         (folder / "model.json").write_text(json.dumps(m, indent=2, default=str))
         t0 = time.time()
         model = load_model(m["path"], a.device, gpus=a.gpus)
-        tokenizer = AutoTokenizer.from_pretrained(model_files_dir(m["path"]))
+        tokenizer = load_tokenizer(model_files_dir(m["path"]))
         print(f"{m['key']}: loaded in {time.time() - t0:.0f} s; to do {jobs}", flush=True)
         for s, f in jobs:
             if (folder / f"{s}-{f}.parquet").exists():  # another job finished it meanwhile

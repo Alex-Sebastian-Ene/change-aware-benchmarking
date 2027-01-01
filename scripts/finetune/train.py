@@ -37,7 +37,13 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from cabench.ablation import append_lineage, base_snapshot, weight_specs, write_weights
+from cabench.ablation import (
+    append_lineage,
+    base_snapshot,
+    load_tokenizer,
+    weight_specs,
+    write_weights,
+)
 from cabench.ablation_scoring import peak_rss_gib
 from cabench.finetune import (
     FT_LINEAGE_COLUMNS,
@@ -59,8 +65,12 @@ from cabench.finetune import (
 
 def load_for_training(model_dir, device, settings: Settings):
     import torch
-    from transformers import AutoModelForCausalLM
+    from transformers import AutoConfig, AutoModelForCausalLM
 
+    config = AutoConfig.from_pretrained(model_dir)
+    for name in vars(config):
+        if name.endswith("_dropout"):  # Granite comes with one at 0.1, Seed-OSS with two
+            setattr(config, name, 0.0)
     if settings.method == "qlora":
         from transformers import BitsAndBytesConfig
 
@@ -68,7 +78,7 @@ def load_for_training(model_dir, device, settings: Settings):
                                    bnb_4bit_use_double_quant=True,
                                    bnb_4bit_compute_dtype=torch.bfloat16)
         model = AutoModelForCausalLM.from_pretrained(
-            model_dir, dtype=torch.bfloat16, quantization_config=quant,
+            model_dir, config=config, dtype=torch.bfloat16, quantization_config=quant,
             device_map={"": device.index or 0})
     else:
         # A full run trains float32 copies of the weights. Loading them in the dtype they are
@@ -76,7 +86,7 @@ def load_for_training(model_dir, device, settings: Settings):
         # on the GPU keeps them exact; going through bfloat16 would round the last two. LoRA
         # freezes the base in bfloat16, the dtype every model is scored in.
         dtype = "auto" if settings.method == "full" else torch.bfloat16
-        model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=dtype)
+        model = AutoModelForCausalLM.from_pretrained(model_dir, config=config, dtype=dtype)
         layers = place(model, device, settings.gpus)
         if layers:
             print(f"layers on each GPU: {layers}", flush=True)
@@ -112,7 +122,6 @@ def main() -> None:
     deadline = started + 60 * a.stop_after if a.stop_after else None
 
     import torch
-    from transformers import AutoTokenizer
 
     config = yaml.safe_load(a.config.read_text())
     settings = Settings.from_config(config)
@@ -139,7 +148,7 @@ def main() -> None:
     device = torch.device("cuda", 0) if settings.gpus > 1 else torch.device(a.device)
     gpus = [torch.device("cuda", i) for i in range(settings.gpus)] if device.type == "cuda" else []
     model_dir = base_snapshot(base["repo"], base["sha"])
-    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    tokenizer = load_tokenizer(model_dir)
     pad_id = tokenizer.pad_token_id
     pad_id = tokenizer.eos_token_id if pad_id is None else pad_id
 

@@ -240,11 +240,66 @@ the parent on the unasked questions, so the parent's misfit to the item model ca
 version that came closest to the tracker's own design is the half design with `paired=1`:
 
 ```bash
-uv run --group irt python scripts/irt/tracker_mbat_half.py team_pro ks=100,200,500 seeds=3 paired=1 name=team_pro_mbathalfpaired
+uv run --group irt --group matrix python scripts/irt/tracker_mbat_half.py team_pro ks=100,200,500 seeds=3 paired=1 name=team_pro_mbathalfpaired
 ```
 
 Choosing the questions is spread over the available CPUs with forked processes, so on Windows
 it runs in one process.
+
+### Score without a parent
+
+`score_confidence.py` estimates a model's MMLU-Pro score when there is no parent to compare with.
+How exact it is depends on the number of questions.
+
+```bash
+uv run --group irt --group matrix python scripts/irt/score_confidence.py data/raw/own_evals_held_out
+```
+
+Mean absolute error of the overall score in points (26 Dec 2026). Nothing was learned from the
+tested family, neither from our models nor from public ones:
+
+| Questions | How | our 10 bases | of these above 40% | the same number of random questions |
+|---|---|---|---|---|
+| 100 | half and half | 1.4 | 2.4 | 3.4 |
+| 200 | half and half | 1.3 | 1.9 | 2.2 |
+| 1,000 | checked | 0.77 | 0.85 | 0.97 |
+| 2,000 | checked | 0.55 | 0.65 | 0.72 |
+| 3,000 | checked | 0.45 | 0.48 | 0.57 |
+| 4,000 | checked | 0.36 | 0.43 | 0.44 |
+
+**Half and half** (100, 200) averages the bank regression, which reads right and wrong only, and the
+option model of `tracker_confidence.py`, with the average of our other scored models in the place of
+the parent.
+
+- For the bases above 40% (Qwen2.5 7B, 14B and 72B) the two halves are wrong in opposite ways: with
+  their family left out the first reads 14B and 72B 4 to 9 points too low, and the second reads all
+  three 5 to 8 points too high, because of the chosen questions. That they cancel is partly luck.
+- The bars are too narrow for these: the 80% bar held for 38 to 71%, and once for 96%. Over all
+  bases it held for 83% and 85%.
+- It was chosen on these same models, which are of four families.
+
+**Checked** (1,000 to 4,000) lets public models that are about as good predict every answer, and
+corrects the prediction with the asked questions, which are all random. It has no bias by design.
+
+- The 80% bar held for 80 to 83% of the estimates and the 95% bar for 93 to 97%, and about as often
+  for strong models.
+- On 180 public models above 40%, with their lineage left out, the error was 0.84 and 0.61 from
+  1,000 and 2,000 questions, against 1.14 and 0.77 for random questions. Fifteen of them are above
+  55%, where almost no other public model is left to predict from. There it was no better than
+  random questions (1.06 and 0.66).
+- More questions are what lowers the error further. Four other ways were tried on the four smallest
+  bases, and then once on the other six (expected error, from the spread of what is left per
+  question):
+  - Asking more of the questions on which public models disagree: 4% less error on the small bases,
+    but under 1% on the strong ones, and more on Qwen2.5 72B. Not used.
+  - Two rounds, where the first 30% of the questions choose the rest, with a second model on top of
+    the prediction: 4 to 7% less. Not used, as the model would have to be run twice.
+  - How sure the model is of its options: about 1% less on the small bases, nothing on the strong.
+  - How far the model was from the other answer, in place of right and wrong: nothing (small bases
+    only).
+
+With a parent, `tracker_confidence.py` is off by about 0.4 points from 100 questions. Use it when
+there is one.
 
 ## Use a teammate's fitted model
 

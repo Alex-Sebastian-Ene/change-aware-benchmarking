@@ -1,0 +1,37 @@
+# Maths fine-tune of Mistral-Small-24B with QLoRA: the data, method, settings and checkpoint
+# steps of qwen2.5-14b-maths-metamathqa-qlora, on a strong base of another family. Mistral's
+# tokenizer drops 12 more examples, which leaves the 2713 steps but changes their order.
+#
+# It is a hidden run for the change tracker, which nothing may be tuned on: no strong base
+# outside Qwen2.5 has been tested. Each checkpoint saves only the adapter; scoring merges it
+# into the bfloat16 base. The base is in the Iridis cache without consolidated.safetensors, a
+# second copy of its weights, and cabench.ablation.load_tokenizer mends its tokenizer.
+name: mistral-small-24b-maths-metamathqa-qlora
+base:
+  repo: mistralai/Mistral-Small-24B-Base-2501  # Apache-2.0
+  sha: b0a2e4ed093c26997495ae625528f81ea04b749f  # the Hub's main branch on 25 Dec 2026
+data:
+  adapter: metamathqa
+  repo: meta-math/MetaMathQA  # MIT; rewrites of GSM8K and MATH training problems
+  sha: aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18
+  subject: math  # the MMLU-Pro category the run aims at
+  validation_holdout: 2000  # no validation split: hold out whole original problems
+  max_examples: 173872  # the health runs' training size
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-4
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  method: qlora  # 4-bit frozen base, LoRA adapters (cabench.finetune.attach_lora)
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+checkpoints: [50, 150, 500, 1500, end]

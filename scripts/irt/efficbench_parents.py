@@ -1,19 +1,22 @@
 """Add parent models missing from the efficbench MMLU matrix, from public leaderboard details.
 
-Downloads each model's latest full MMLU run from open-llm-leaderboard-old into
-data/raw/leaderboard_old_mmlu/ and writes the new rows to
+Downloads each model's latest full MMLU run in full precision from open-llm-leaderboard-old
+into data/raw/leaderboard_old_mmlu/ and writes the new rows to
 data/processed/efficbench_mmlu_parents/. Models already in the matrix are the check: their
 downloaded answers must match it, and every run must use the same questions in the same order.
+Many bases were also run in 8 or 4 bits, which costs them up to 3 points: a fine-tune compared
+with such a run looks better than it is.
 
 Run: uv run --group matrix python -I scripts/irt/efficbench_parents.py
 """
 
+import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
-from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub import HfApi, get_session, hf_hub_url
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW = ROOT / "data/raw/leaderboard_old_mmlu"
@@ -22,6 +25,9 @@ OUT = ROOT / "data/processed/efficbench_mmlu_parents"
 N_SUBJECTS = 57
 MIN_RUN_BYTES = 10e6  # limited test runs are about 1 MB; full MMLU runs are over 20 MB
 MIN_AGREEMENT = 0.999
+# The matrix has a faulty run of this base (37%; the same weights later got 55%), under the name
+# of its copy. The row that is saved under that name replaces it (efficbench_pairs).
+REPLACES = {"codellama/CodeLlama-34b-hf": "NousResearch/CodeLlama-34b-hf"}
 
 MODELS = [
     "01-ai/Yi-34B",
@@ -36,6 +42,7 @@ MODELS = [
     "Q-bert/MetaMath-Cybertron",
     "alignment-handbook/zephyr-7b-sft-full",
     "berkeley-nest/Starling-LM-7B-alpha",
+    "codellama/CodeLlama-34b-hf",
     "codellama/CodeLlama-7b-hf",
     "fblgit/una-cybertron-7b-v2-bf16",
     "lmsys/vicuna-13b-v1.5",
@@ -60,8 +67,8 @@ MODELS = [
 ]
 
 
-def pick_run(files):
-    """Latest run with every MMLU subject at full size. `files` is [(path, bytes)]."""
+def pick_run(files, usable=lambda run: True):
+    """Latest usable run with every MMLU subject at full size. `files` is [(path, bytes)]."""
     runs = {}
     for path, size in files:
         if "hendrycksTest" in path and path.endswith(".parquet"):
@@ -71,28 +78,44 @@ def pick_run(files):
         for run, parts in runs.items()
         if len(parts) == N_SUBJECTS and sum(size for _, size in parts) >= MIN_RUN_BYTES
     ]
-    return [path for path, _ in runs[max(full)]] if full else []
+    best = next((run for run in sorted(full, reverse=True) if usable(run)), None)
+    return [path for path, _ in runs[best]] if best else []
+
+
+def fetch(repo, path):
+    reply = get_session().get(hf_hub_url(repo, path, repo_type="dataset"))
+    reply.raise_for_status()
+    return reply.content
+
+
+def full_precision(repo, run):
+    """Whether the run's own results say float16 or bfloat16, and not 8 or 4 bits."""
+    config = json.loads(fetch(repo, f"results_{run}.json"))["config_general"]
+    return "float" in config["model_dtype"]
 
 
 def download(api, model):
+    """The folder with one file per subject. Windows allows no : or | in the names."""
     repo = "open-llm-leaderboard-old/details_" + model.replace("/", "__")
     info = api.dataset_info(repo, token=False, files_metadata=True)
-    paths = pick_run([(s.rfilename, s.size) for s in info.siblings])
+    files = [(s.rfilename, s.size) for s in info.siblings]
+    paths = pick_run(files, lambda run: full_precision(repo, run))
     if not paths:
-        raise ValueError(f"{model} has no full MMLU run")
-    folder = RAW / model.replace("/", "__")
+        raise ValueError(f"{model} has no full MMLU run in full precision")
+    folder = RAW / model.replace("/", "__") / paths[0].split("/")[0].replace(":", "-")
+    folder.mkdir(parents=True, exist_ok=True)
     for path in paths:
-        if not (folder / path).exists():
-            hf_hub_download(repo, path, repo_type="dataset", local_dir=folder, token=False)
-    return folder / paths[0].split("/")[0]
+        file = folder / (path.split("hendrycksTest-")[1].split("|")[0] + ".parquet")
+        if not file.exists():
+            file.write_bytes(fetch(repo, path))
+    return folder
 
 
 def read_run(folder, subjects):
     """Answers (0/1) and question text in matrix order, one subject file at a time."""
     answers, questions = [], []
-    files = {f.name.split("hendrycksTest-")[1].split("|")[0]: f for f in folder.iterdir()}
     for subject in subjects:
-        file = pq.ParquetFile(files[subject])
+        file = pq.ParquetFile(folder / f"{subject}.parquet")
         columns = [c for c in ("acc", "metrics", "example") if c in file.schema_arrow.names]
         for row in file.read(columns=columns).to_pylist():
             answers.append(row["acc"] if "acc" in row else row["metrics"]["acc"])
@@ -118,7 +141,7 @@ def main():
             print(f"checked {model}: {agreement:.4f} agreement", flush=True)
         else:
             new.append(answers)
-            new_names.append(model)
+            new_names.append(REPLACES.get(model, model))
     OUT.mkdir(parents=True, exist_ok=True)
     np.save(OUT / "responses.npy", np.array(new, dtype=np.int8))
     pd.DataFrame({"model_id": new_names}).to_csv(OUT / "models.csv", index=False)

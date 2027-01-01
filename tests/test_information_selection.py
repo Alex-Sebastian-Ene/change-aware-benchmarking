@@ -51,6 +51,8 @@ def test_newton_map_matches_independent_optimizer(dims):
 
         fit = minimize(objective, mu, method="BFGS", tol=1e-8)
         np.testing.assert_allclose(t, fit.x, atol=2e-5)
+    same = infer_theta(responses, items, alpha, beta, None, prior=(mu, precision))
+    np.testing.assert_allclose(same, theta)
 
 
 def test_newton_agrees_with_baseline_adam():

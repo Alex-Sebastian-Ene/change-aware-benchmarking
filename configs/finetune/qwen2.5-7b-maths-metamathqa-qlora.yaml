@@ -1,0 +1,36 @@
+# Maths fine-tune of Qwen2.5-7B with QLoRA: the data, method, settings and checkpoint steps of
+# qwen2.5-14b-maths-metamathqa-qlora, on a smaller base. It differs from qwen2.5-7b-health-medmcqa
+# in both subject and method (that run trains every weight), so the two don't isolate either.
+#
+# It is also a hidden run for the change tracker, which nothing may be tuned on: strong bases
+# are where the tracker is least accurate. Each checkpoint saves only the adapter; scoring
+# merges it into the bfloat16 base. The base is already in the Iridis cache.
+name: qwen2.5-7b-maths-metamathqa-qlora
+base:
+  repo: Qwen/Qwen2.5-7B  # Apache-2.0
+  sha: 57597c00770845ceba45271ba1b24c94bbcc7baf  # the model sha the leaderboard recorded
+data:
+  adapter: metamathqa
+  repo: meta-math/MetaMathQA  # MIT; rewrites of GSM8K and MATH training problems
+  sha: aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18
+  subject: math  # the MMLU-Pro category the run aims at
+  validation_holdout: 2000  # no validation split: hold out whole original problems
+  max_examples: 173872  # the health runs' training size
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-4
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  method: qlora  # 4-bit frozen base, LoRA adapters (cabench.finetune.attach_lora)
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+checkpoints: [50, 150, 500, 1500, end]

@@ -89,6 +89,26 @@ def base_snapshot(repo: str, sha: str) -> Path:
                                       allow_patterns=MODEL_FILES))
 
 
+def load_tokenizer(model_dir):
+    """The tokenizer in a model's folder.
+
+    Mistral's recent models come with their own tokenizer (tekken.json) and a converted
+    tokenizer.json that splits some words elsewhere; transformers mends it only when asked.
+    Yi's puts no space before a text, but transformers adds one to every Llama tokenizer.
+    """
+    from tokenizers import Tokenizer
+    from transformers import AutoTokenizer
+
+    mend = {"fix_mistral_regex": True} if (Path(model_dir) / "tekken.json").exists() else {}
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, **mend)
+    own = Path(model_dir) / "tokenizer.json"
+    if own.exists():
+        ids = Tokenizer.from_file(str(own)).encode("A", add_special_tokens=False).ids
+        if tokenizer("A", add_special_tokens=False)["input_ids"] != ids:
+            return AutoTokenizer.from_pretrained(model_dir, add_prefix_space=False, **mend)
+    return tokenizer
+
+
 def param_name(unit: str, layer: int) -> str:
     """The weight whose columns carry the unit's output."""
     if unit == "head":

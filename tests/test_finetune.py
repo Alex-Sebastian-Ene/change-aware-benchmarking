@@ -632,3 +632,15 @@ def test_full_training_starts_from_the_stored_weights_exactly(tmp_path, stored):
     model = train_script().load_for_training(tmp_path, torch.device("cpu"), Settings())
     for (name, a), b in zip(saved.named_parameters(), model.parameters(), strict=True):
         assert b.dtype == torch.float32 and torch.equal(a.float(), b), name
+
+
+def test_training_turns_off_the_dropout_a_base_comes_with(tmp_path):
+    size = dict(vocab_size=64, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+                num_attention_heads=2, num_key_value_heads=2, head_dim=8)
+    base = transformers.SeedOssForCausalLM(transformers.SeedOssConfig(
+        **size, attention_dropout=0.1, residual_dropout=0.1))
+    base.save_pretrained(tmp_path)
+    model = train_script().load_for_training(tmp_path, torch.device("cpu"), Settings()).train()
+    ids = torch.arange(12)[None]
+    assert torch.equal(model(ids).logits, model(ids).logits)
+    assert {m.residual_dropout for m in model.modules() if hasattr(m, "residual_dropout")} == {0.0}

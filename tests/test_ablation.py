@@ -245,3 +245,34 @@ def test_base_snapshot_accepts_a_snapshot_without_docs(monkeypatch):
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", fake)
     assert base_snapshot("org/model", "abc").as_posix() == "/cache/org/model/abc"
+
+
+def test_load_tokenizer_mends_only_mistrals_own(monkeypatch, tmp_path):
+    transformers = pytest.importorskip("transformers")
+    from cabench.ablation import load_tokenizer
+
+    asked = []
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained",
+                        lambda folder, **options: asked.append(options))
+    load_tokenizer(tmp_path)
+    (tmp_path / "tekken.json").write_text("{}")
+    load_tokenizer(str(tmp_path))
+    assert asked == [{}, {"fix_mistral_regex": True}]
+
+
+@pytest.mark.parametrize("space_first", [False, True])
+def test_load_tokenizer_starts_a_text_as_the_models_own_file_does(tmp_path, space_first):
+    pytest.importorskip("transformers")
+    from tokenizers import Tokenizer, models, normalizers
+
+    from cabench.ablation import load_tokenizer
+
+    own = Tokenizer(models.BPE({"<unk>": 0, "\u2581": 1, "A": 2, "\u2581A": 3}, [("\u2581", "A")],
+                               unk_token="<unk>"))
+    first = [normalizers.Prepend("\u2581")] if space_first else []
+    own.normalizer = normalizers.Sequence([*first, normalizers.Replace(" ", "\u2581")])
+    own.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        '{"tokenizer_class": "LlamaTokenizer", "unk_token": "<unk>"}')
+    ids = load_tokenizer(tmp_path)("A A", add_special_tokens=False)["input_ids"]
+    assert ids == ([3, 3] if space_first else [2, 3])

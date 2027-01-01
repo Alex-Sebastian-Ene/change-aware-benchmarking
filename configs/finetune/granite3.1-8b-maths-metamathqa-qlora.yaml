@@ -1,0 +1,34 @@
+# Maths fine-tune of Granite-3.1-8B with QLoRA: the data, method, settings and checkpoint steps of
+# mistral-small-24b-maths-metamathqa-qlora, on a base of another family.
+#
+# It is a hidden run for the change tracker, which nothing may be tuned on. Granite's own
+# config has 10% attention dropout, which train.py turns off, as in the other QLoRA runs.
+name: granite3.1-8b-maths-metamathqa-qlora
+base:
+  repo: ibm-granite/granite-3.1-8b-base  # Apache-2.0
+  sha: 39975ba909950a1bad8fa1cb6981d4d048b75553  # the Hub's main branch on 25 Dec 2026
+data:
+  adapter: metamathqa
+  repo: meta-math/MetaMathQA  # MIT; rewrites of GSM8K and MATH training problems
+  sha: aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18
+  subject: math  # the MMLU-Pro category the run aims at
+  validation_holdout: 2000  # no validation split: hold out whole original problems
+  max_examples: 173872  # the health runs' training size
+train:
+  seed: 0
+  batch_size: 64  # examples per optimizer step
+  micro_batch_tokens: 2048  # tokens per forward pass, padding included
+  max_tokens: 512  # per example
+  lr: 1.0e-4
+  warmup_steps: 50
+  min_lr_ratio: 0.1
+  weight_decay: 0.0
+  grad_clip: 1.0
+  validation_examples: 1000
+  gradient_checkpointing: true
+  method: qlora  # 4-bit frozen base, LoRA adapters (cabench.finetune.attach_lora)
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+checkpoints: [50, 150, 500, 1500, end]

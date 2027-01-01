@@ -21,6 +21,7 @@ from cabench.pairs import (
     paired_change,
     parent_context,
     parent_design,
+    power_allocation,
     predict_child,
 )
 
@@ -397,6 +398,24 @@ def test_pick_run_skips_limited_and_incomplete_runs():
     files += run("3-partial", 5, 400_000)
     assert {path.split("/")[0] for path in pick_run(files)} == {"1-full"}
     assert pick_run(run("only-limited", N_SUBJECTS, 10_000)) == []
+    files += run("0-old", N_SUBJECTS, 400_000) + run("4-4bit", N_SUBJECTS, 400_000)
+    picked = pick_run(files, lambda name: not name.endswith("bit"))  # the latest that is usable
+    assert {path.split("/")[0] for path in picked} == {"1-full"}
+    assert pick_run(files, lambda name: False) == []
+
+
+def test_downloaded_parents_replace_rows_of_the_matrix(tmp_path, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/irt"))
+    import efficbench_pairs as ep
+
+    models = pd.DataFrame({"model_id": ["a", "faulty", "b"]})
+    monkeypatch.setattr(ep, "load", lambda: (np.array([[0, 1], [0, 0], [1, 0]]), models, None))
+    monkeypatch.setattr(ep, "PARENTS", tmp_path)
+    np.save(tmp_path / "responses.npy", np.array([[1, 1], [0, 1]], dtype=np.int8))
+    pd.DataFrame({"model_id": ["new", "faulty"]}).to_csv(tmp_path / "models.csv", index=False)
+    Y, names, _, _ = ep.load_with_parents()
+    assert names.tolist() == ["a", "b", "new", "faulty"]
+    assert Y.tolist() == [[0, 1], [1, 0], [1, 1], [0, 1]]
 
 
 def test_change_target_gives_the_variance_of_the_score_change():
@@ -464,3 +483,8 @@ def test_parent_design_does_not_depend_on_the_child():
     flipped = {**problem, "y_child": 1 - problem["y_child"]}
     assert len(set(items)) == 30
     assert np.array_equal(items, parent_design(flipped, shifts, 30))
+
+
+def test_a_panel_has_k_items_when_a_stratum_is_smaller_than_its_share():
+    assert power_allocation(np.repeat([0, 1], [5, 995]), 100, 0) == {0: 5, 1: 95}
+    assert power_allocation(np.repeat([0, 1, 2], [3, 40, 957]), 300, 0) == {0: 3, 1: 40, 2: 257}

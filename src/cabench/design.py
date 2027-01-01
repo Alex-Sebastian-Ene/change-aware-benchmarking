@@ -238,19 +238,21 @@ def theta_covariance(theta_train):
     return cov + np.eye(cov.shape[0]) * max(np.trace(cov) / len(cov), 1) * 1e-6
 
 
-def infer_theta(responses, items, alpha, beta, theta_train, initial=None):
+def infer_theta(responses, items, alpha, beta, theta_train, initial=None, prior=None):
     """Newton MAP fit from selected answers only, using the training Gaussian prior.
 
     responses is (models, k); items is (k,) or (models, k). Warm starts make a fit after
     each adaptive answer cheap. A small covariance ridge handles redundant dimensions;
     otherwise this is the fit_theta objective. Item parameters stay frozen; use float64.
+    prior is (mean, precision), when it is not that of the training models.
     """
     responses = np.asarray(responses, dtype=float)
     a = np.broadcast_to(np.asarray(alpha, dtype=float)[items], (*responses.shape, alpha.shape[1]))
     b = np.broadcast_to(np.asarray(beta, dtype=float)[items], responses.shape)
-    mu = np.asarray(theta_train).mean(0)
-    precision = np.linalg.inv(theta_covariance(theta_train))
-    theta = np.broadcast_to(mu, (len(responses), len(mu))).copy()
+    if prior is None:
+        prior = np.asarray(theta_train).mean(0), np.linalg.inv(theta_covariance(theta_train))
+    mu, precision = prior
+    theta = np.broadcast_to(mu, (len(responses), len(mu))).astype(float)
     if initial is not None:
         theta[:] = initial
 
